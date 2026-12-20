@@ -1,0 +1,110 @@
+package com.example.minimallauncher
+
+import java.util.Calendar
+import java.util.Locale
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SpeedDialAndSettingsTest {
+
+    @Test
+    fun speedDialAddsDeduplicatesAndRemovesContacts() {
+        val first = SpeedDialRepository.addContact(emptyList(), "Mom", "(306) 555-0101")
+        assertEquals(1, first.size)
+        assertEquals("Mom", first[0].name)
+
+        // Adding same digits updates/deduplicates cleanly.
+        val deduped = SpeedDialRepository.addContact(first, "Mom Cell", "306-555-0101")
+        assertEquals(1, deduped.size)
+        assertEquals("Mom Cell", deduped[0].name)
+
+        val second = SpeedDialRepository.addContact(deduped, "Dad", "+1 306 555 0199")
+        assertEquals(2, second.size)
+
+        val removed = SpeedDialRepository.removeContact(second, second[0].id)
+        assertEquals(1, removed.size)
+        assertEquals("Dad", removed[0].name)
+    }
+
+    @Test
+    fun speedDialNormalizesPhoneNumbersPreservingLeadingPlus() {
+        assertEquals("3065550101", SpeedDialRepository.normalizePhoneNumber("(306) 555-0101"))
+        assertEquals("+13065550101", SpeedDialRepository.normalizePhoneNumber("+1 (306) 555-0101"))
+    }
+
+    @Test
+    fun launcherSettingsResolvesThemeAndFormatsTemperature() {
+        val light = LauncherSettings(theme = ThemePreference.LIGHT, tempUnit = TempUnit.CELSIUS)
+        assertFalse(light.resolveDarkTheme(systemDarkTheme = true))
+        assertEquals("-4°", light.formatTemperature(-4))
+
+        val darkF = LauncherSettings(theme = ThemePreference.DARK, tempUnit = TempUnit.FAHRENHEIT)
+        assertTrue(darkF.resolveDarkTheme(systemDarkTheme = false))
+        assertEquals("32°", darkF.formatTemperature(0))
+        assertEquals("25°", darkF.formatTemperature(-4))
+    }
+
+    @Test
+    fun launcherSettingsReordersAndProtectsLastVisibleApp() {
+        val initial = LauncherSettings()
+        val moved = initial.withAppMoved(LauncherApp.MAPS, -1)
+        assertEquals(LauncherApp.MAPS, moved.appOrder[0])
+        assertEquals(LauncherApp.TEXT_MESSAGES, moved.appOrder[1])
+
+        // Hiding all apps except one still leaves that last app protected.
+        var current = initial
+        for (app in LauncherApp.entries.dropLast(1)) {
+            current = current.withAppVisibilityToggled(app)
+        }
+        assertEquals(listOf(LauncherApp.entries.last()), current.visibleApps)
+        val attemptedHideLast = current.withAppVisibilityToggled(LauncherApp.entries.last())
+        assertEquals(listOf(LauncherApp.entries.last()), attemptedHideLast.visibleApps)
+    }
+
+    @Test
+    fun parseAppOrderAppendsMissingApps() {
+        val parsed = LauncherSettingsRepository.parseAppOrder("WEATHER,PHONE")
+        assertEquals(LauncherApp.WEATHER, parsed[0])
+        assertEquals(LauncherApp.PHONE, parsed[1])
+        assertEquals(LauncherApp.entries.size, parsed.size)
+        assertTrue(LauncherSettings().showContactsWidget)
+    }
+
+    @Test
+    fun clockFormatAndDisplaySupportSecondsAmPmAndDateStyles() {
+        val cal = Calendar.getInstance(Locale.US).apply {
+            set(2026, Calendar.DECEMBER, 19, 14, 5, 9)
+        }
+        val millis = cal.timeInMillis
+
+        val twelveHourWithSec = formatClockDisplay(
+            timeMillis = millis,
+            use24Hour = false,
+            showSeconds = true,
+            showAmPm = true,
+            dateStyle = DateStylePreference.NUMERIC,
+            locale = Locale.US
+        )
+        assertEquals("2:05:09", twelveHourWithSec.timeText)
+        assertEquals("PM", twelveHourWithSec.amPmText)
+        assertEquals("2026-12-19", twelveHourWithSec.dateText)
+
+        val twentyFourHourHiddenDate = formatClockDisplay(
+            timeMillis = millis,
+            use24Hour = true,
+            showSeconds = false,
+            showAmPm = true,
+            dateStyle = DateStylePreference.HIDDEN,
+            locale = Locale.US
+        )
+        assertEquals("14:05", twentyFourHourHiddenDate.timeText)
+        assertNull(twentyFourHourHiddenDate.amPmText)
+        assertEquals("", twentyFourHourHiddenDate.dateText)
+
+        assertTrue(LauncherSettings(clockFormat = ClockFormatPreference.HOUR_24).resolve24HourFormat(false))
+        assertFalse(LauncherSettings(clockFormat = ClockFormatPreference.HOUR_12).resolve24HourFormat(true))
+    }
+}

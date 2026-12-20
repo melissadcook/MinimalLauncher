@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Utilitarian rectangular calculator body -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M5,3 L19,3 L19,21 L5,21 Z"
+        android:strokeWidth="1.5"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="square"
+        android:strokeLineJoin="miter" />
+    <!-- Top display window -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M8,6 L16,6 L16,9.5 L8,9.5 Z"
+        android:strokeWidth="1.5"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="square"
+        android:strokeLineJoin="miter" />
+    <!-- Plain 3x3 keypad marks -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M8.5,12.5 L9.5,12.5 M11.5,12.5 L12.5,12.5 M14.5,12.5 L15.5,12.5 M8.5,15.5 L9.5,15.5 M11.5,15.5 L12.5,15.5 M14.5,15.5 L15.5,15.5 M8.5,18.5 L9.5,18.5 M11.5,18.5 L12.5,18.5 M14.5,18.5 L15.5,18.5"
+        android:strokeWidth="1.5"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="square" />
+</vector>
