@@ -3,6 +3,7 @@ package com.example.minimallauncher
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.CalendarContract
@@ -162,7 +163,9 @@ object AppLauncher {
             LauncherApp.WEATHER -> buildList {
                 // Prioritize Environment Canada's official free WeatherCAN app.
                 pm.getLaunchIntentForPackage("ca.gc.ec.weather_app_android.ops")?.let(::add)
-                add(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_WEATHER))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    add(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_WEATHER))
+                }
                 pm.getLaunchIntentForPackage("com.google.android.apps.weather")?.let(::add)
                 pm.getLaunchIntentForPackage("com.motorola.timeweatherwidget")?.let(::add)
                 pm.getLaunchIntentForPackage("com.motorola.appforecast")?.let(::add)

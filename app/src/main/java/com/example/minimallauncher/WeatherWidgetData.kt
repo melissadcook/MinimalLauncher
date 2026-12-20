@@ -14,10 +14,11 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -84,8 +85,11 @@ object EnvironmentCanadaWeatherParser {
                 val current = properties.optJSONObject("currentConditions") ?: continue
                 val tempObj = current.optJSONObject("temperature") ?: continue
                 val tempValueObj = tempObj.optJSONObject("value")
-                val rawTemp = tempValueObj?.optDouble("en", Double.NaN)
-                    ?: tempObj.optDouble("en", Double.NaN)
+                val rawTemp = when {
+                    tempValueObj != null -> tempValueObj.optDouble("en", Double.NaN)
+                    tempObj.has("value") -> tempObj.optDouble("value", Double.NaN)
+                    else -> tempObj.optDouble("en", Double.NaN)
+                }
                 if (rawTemp.isNaN()) continue
 
                 val coords = feature.optJSONObject("geometry")?.optJSONArray("coordinates")
@@ -172,14 +176,23 @@ object EnvironmentCanadaWeatherParser {
         WeatherConditionType.FOG -> "Fog"
     }
 
+    internal fun coordinateDistanceSquared(
+        lat: Double,
+        lon: Double,
+        targetLat: Double,
+        targetLon: Double
+    ): Double {
+        val dLat = lat - targetLat
+        val dLon = (lon - targetLon) * cos(Math.toRadians(targetLat))
+        return dLat * dLat + dLon * dLon
+    }
+
     private fun distanceSquared(coords: JSONArray?, targetLat: Double, targetLon: Double): Double {
         if (coords == null || coords.length() < 2) return 1e6
         val lon = coords.optDouble(0, Double.NaN)
         val lat = coords.optDouble(1, Double.NaN)
         if (lat.isNaN() || lon.isNaN()) return 1e6
-        val dLat = lat - targetLat
-        val dLon = lon - targetLon
-        return dLat * dLat + dLon * dLon
+        return coordinateDistanceSquared(lat, lon, targetLat, targetLon)
     }
 }
 
@@ -241,12 +254,14 @@ object WeatherRepository {
 
     suspend fun fetchLiveWeather(context: Context): WeatherSnapshot? {
         val appContext = context.applicationContext
-        val coords = resolveCoordinates(appContext)
         val snapshot = withContext(Dispatchers.IO) {
+            val coords = resolveCoordinates(appContext)
             fetchFromEnvironmentCanada(coords) ?: fetchFromOpenMeteoGem(coords)
         }
         if (snapshot != null) {
-            saveCached(appContext, snapshot)
+            withContext(Dispatchers.IO) {
+                saveCached(appContext, snapshot)
+            }
         }
         return snapshot
     }
@@ -254,10 +269,10 @@ object WeatherRepository {
     private fun fetchFromEnvironmentCanada(coords: WeatherCoordinates): WeatherSnapshot? {
         val deltas = doubleArrayOf(0.6, 1.8)
         for (delta in deltas) {
-            val minLon = coords.longitude - delta
-            val minLat = coords.latitude - delta
-            val maxLon = coords.longitude + delta
-            val maxLat = coords.latitude + delta
+            val minLon = (coords.longitude - delta).coerceIn(-180.0, 180.0)
+            val minLat = (coords.latitude - delta).coerceIn(-90.0, 90.0)
+            val maxLon = (coords.longitude + delta).coerceIn(-180.0, 180.0)
+            val maxLat = (coords.latitude + delta).coerceIn(-90.0, 90.0)
             val url = String.format(
                 Locale.US,
                 "https://api.weather.gc.ca/collections/citypageweather-realtime/items" +
@@ -293,7 +308,7 @@ object WeatherRepository {
     private fun httpGet(urlString: String): String? {
         var connection: HttpURLConnection? = null
         return try {
-            connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            connection = (URI(urlString).toURL().openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 useCaches = false
                 connectTimeout = CONNECT_TIMEOUT_MS
@@ -303,8 +318,10 @@ object WeatherRepository {
                 setRequestProperty("User-Agent", "MinimalLauncher/1.0 (Android)")
             }
             if (connection.responseCode !in 200..299) return null
-            connection.inputStream.bufferedReader().use { it.readText() }
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } catch (_: IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
             null
         } catch (_: SecurityException) {
             null
@@ -352,6 +369,16 @@ object WeatherRepository {
         }
     }
 
+    private fun isProviderEnabledSafe(locationManager: LocationManager, provider: String): Boolean {
+        return try {
+            locationManager.isProviderEnabled(provider)
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun findBestLastKnownLocation(locationManager: LocationManager): Location? {
         val providers = buildList {
@@ -366,7 +393,7 @@ object WeatherRepository {
         var best: Location? = null
         for (provider in providers) {
             val loc = try {
-                if (locationManager.isProviderEnabled(provider)) {
+                if (isProviderEnabledSafe(locationManager, provider)) {
                     locationManager.getLastKnownLocation(provider)
                 } else {
                     null
@@ -391,11 +418,11 @@ object WeatherRepository {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val provider = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                locationManager.isProviderEnabled(LocationManager.FUSED_PROVIDER) ->
+                isProviderEnabledSafe(locationManager, LocationManager.FUSED_PROVIDER) ->
                 LocationManager.FUSED_PROVIDER
-            locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) ->
+            isProviderEnabledSafe(locationManager, LocationManager.NETWORK_PROVIDER) ->
                 LocationManager.NETWORK_PROVIDER
-            locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) ->
+            isProviderEnabledSafe(locationManager, LocationManager.GPS_PROVIDER) ->
                 LocationManager.GPS_PROVIDER
             else -> return null
         }

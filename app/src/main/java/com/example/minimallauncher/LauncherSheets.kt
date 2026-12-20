@@ -7,8 +7,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -30,6 +32,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +43,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
@@ -63,6 +68,15 @@ fun SpeedDialSheet(
     var showManualForm by remember { mutableStateOf(false) }
     var draftName by remember { mutableStateOf("") }
     var draftPhone by remember { mutableStateOf("") }
+
+    LaunchedEffect(contacts.size) {
+        if (contacts.isEmpty()) {
+            isEditing = false
+        }
+        if (contacts.size >= SpeedDialRepository.MAX_CONTACTS) {
+            showManualForm = false
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -223,7 +237,8 @@ fun SpeedDialSheet(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    val canSave = draftName.isNotBlank() && draftPhone.isNotBlank()
+                    val canSave = draftName.isNotBlank() &&
+                        SpeedDialRepository.normalizePhoneNumber(draftPhone).isNotEmpty()
                     MinimalOutlineButton(
                         label = stringResource(id = R.string.action_save),
                         filled = canSave,
@@ -289,17 +304,22 @@ private fun SpeedDialContactRow(
             } else {
                 R.drawable.ic_boring_messages
             }
+            val secondaryDescription = if (mode == SpeedDialMode.MESSAGES) {
+                stringResource(id = R.string.content_desc_call, contact.name)
+            } else {
+                stringResource(id = R.string.content_desc_message, contact.name)
+            }
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(40.dp)
                     .border(1.dp, MaterialTheme.colorScheme.onBackground, RoundedCornerShape(0.dp))
                     .clickable(onClick = onSecondaryClick)
-                    .padding(8.dp),
+                    .padding(9.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Image(
                     painter = painterResource(id = secondaryIcon),
-                    contentDescription = null,
+                    contentDescription = secondaryDescription,
                     colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onBackground),
                     modifier = Modifier.size(20.dp)
                 )
@@ -691,8 +711,9 @@ fun CustomizationSheet(
                         modifier = Modifier.size(18.dp)
                     )
 
+                    val appLabel = stringResource(id = app.labelRes)
                     Text(
-                        text = stringResource(id = app.labelRes),
+                        text = appLabel,
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (isVisible) {
                             MaterialTheme.colorScheme.onBackground
@@ -706,11 +727,13 @@ fun CustomizationSheet(
 
                     MinimalSquareIconButton(
                         symbol = "↑",
+                        description = stringResource(id = R.string.content_desc_move_up, appLabel),
                         enabled = index > 0,
                         onClick = { onUpdateSettings(settings.withAppMoved(app, -1)) }
                     )
                     MinimalSquareIconButton(
                         symbol = "↓",
+                        description = stringResource(id = R.string.content_desc_move_down, appLabel),
                         enabled = index < settings.appOrder.lastIndex,
                         onClick = { onUpdateSettings(settings.withAppMoved(app, 1)) }
                     )
@@ -785,6 +808,7 @@ private fun <T> MinimalSegmentedRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .height(IntrinsicSize.Min)
             .border(1.dp, MaterialTheme.colorScheme.onBackground, RoundedCornerShape(0.dp))
     ) {
         options.forEachIndexed { index, (value, label) ->
@@ -792,6 +816,7 @@ private fun <T> MinimalSegmentedRow(
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .fillMaxHeight()
                     .heightIn(min = 40.dp)
                     .background(
                         if (isSelected) MaterialTheme.colorScheme.onBackground else Color.Transparent
@@ -816,7 +841,7 @@ private fun <T> MinimalSegmentedRow(
                 Box(
                     modifier = Modifier
                         .width(1.dp)
-                        .height(40.dp)
+                        .fillMaxHeight()
                         .background(MaterialTheme.colorScheme.onBackground)
                 )
             }
@@ -899,6 +924,7 @@ private fun MinimalOutlineButton(
 @Composable
 private fun MinimalSquareIconButton(
     symbol: String,
+    description: String,
     enabled: Boolean,
     onClick: () -> Unit
 ) {
@@ -915,8 +941,9 @@ private fun MinimalSquareIconButton(
 
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .size(36.dp)
             .border(1.dp, borderColor, RoundedCornerShape(0.dp))
+            .semantics { contentDescription = description }
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

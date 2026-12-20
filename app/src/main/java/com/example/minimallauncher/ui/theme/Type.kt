@@ -82,5 +82,3 @@ fun createLauncherTypography(
         )
     )
 }
-
-val Typography = createLauncherTypography()

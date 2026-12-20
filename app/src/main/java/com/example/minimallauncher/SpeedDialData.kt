@@ -8,7 +8,6 @@ import android.os.Bundle
 import android.provider.ContactsContract
 import androidx.compose.runtime.Immutable
 import androidx.core.content.edit
-import androidx.core.net.toUri
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONException
@@ -56,15 +55,30 @@ object SpeedDialRepository {
     ): List<SpeedDialContact> {
         val cleanName = name.trim()
         val cleanPhone = phoneNumber.trim()
-        if (cleanName.isEmpty() || cleanPhone.isEmpty()) return existing
         val normalized = normalizePhoneNumber(cleanPhone)
-        val deduped = existing.filterNot { normalizePhoneNumber(it.phoneNumber) == normalized }
+        if (cleanName.isEmpty() || normalized.isEmpty()) return existing
+
+        val existingIndex = existing.indexOfFirst {
+            normalizePhoneNumber(it.phoneNumber) == normalized
+        }
+        if (existingIndex >= 0) {
+            val existingContact = existing[existingIndex]
+            return existing.mapIndexed { index, contact ->
+                if (index == existingIndex) {
+                    existingContact.copy(name = cleanName, phoneNumber = cleanPhone)
+                } else {
+                    contact
+                }
+            }
+        }
+
+        if (existing.size >= MAX_CONTACTS) return existing
         val added = SpeedDialContact(
             id = UUID.randomUUID().toString(),
             name = cleanName,
             phoneNumber = cleanPhone
         )
-        return (deduped + added).take(MAX_CONTACTS)
+        return existing + added
     }
 
     fun removeContact(
@@ -142,8 +156,8 @@ object SpeedDialLauncher {
         val target = SpeedDialRepository.normalizePhoneNumber(phoneNumber).ifBlank { phoneNumber.trim() }
         if (target.isEmpty()) return false
         val candidates = listOf(
-            Intent(Intent.ACTION_SENDTO, "smsto:${Uri.encode(target)}".toUri()),
-            Intent(Intent.ACTION_VIEW, "sms:${Uri.encode(target)}".toUri())
+            Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", target, null)),
+            Intent(Intent.ACTION_VIEW, Uri.fromParts("sms", target, null))
         )
         return launchFirst(context, candidates, launchOptions)
     }
@@ -156,7 +170,7 @@ object SpeedDialLauncher {
         val target = SpeedDialRepository.normalizePhoneNumber(phoneNumber).ifBlank { phoneNumber.trim() }
         if (target.isEmpty()) return false
         val candidates = listOf(
-            Intent(Intent.ACTION_DIAL, "tel:${Uri.encode(target)}".toUri())
+            Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", target, null))
         )
         return launchFirst(context, candidates, launchOptions)
     }

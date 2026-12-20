@@ -49,4 +49,22 @@ class WeatherParserTest {
         assertFalse(WeatherRepository.isStale(snapshot, nowMillis = fetchedAt + 4L * 60L * 1000L))
         assertTrue(WeatherRepository.isStale(snapshot, nowMillis = fetchedAt + 5L * 60L * 1000L))
     }
+
+    @Test
+    fun highLatitudeDistanceScalesLongitudeByCosine() {
+        // At 60°N, cos(60°) = 0.5, so 1.0° east (~55 km) is closer than 0.8° north (~89 km).
+        val eastDistSq = EnvironmentCanadaWeatherParser.coordinateDistanceSquared(
+            lat = 60.0,
+            lon = -113.0,
+            targetLat = 60.0,
+            targetLon = -114.0
+        )
+        val northDistSq = EnvironmentCanadaWeatherParser.coordinateDistanceSquared(
+            lat = 60.8,
+            lon = -114.0,
+            targetLat = 60.0,
+            targetLon = -114.0
+        )
+        assertTrue(eastDistSq < northDistSq)
+    }
 }

@@ -8,6 +8,7 @@
     <string name="app_photos">Photos</string>
     <string name="app_calendar">Calendar</string>
     <string name="app_weather">Weather</string>
+    <string name="app_clock">Clock</string>
     <string name="app_not_available">%1$s is not installed</string>
     <string name="set_default_home">Set as default home</string>
     <string name="weather_loading">Loading…</string>
@@ -61,6 +62,8 @@
     <string name="contacts_widget_all">All (%1$d)</string>
     <string name="content_desc_call">Call %1$s</string>
     <string name="content_desc_message">Message %1$s</string>
+    <string name="content_desc_move_up">Move %1$s up</string>
+    <string name="content_desc_move_down">Move %1$s down</string>
     <string name="setting_home_apps">Home Screen Apps</string>
     <string name="setting_speed_dial_contacts">Speed Dial Contacts (%1$d)</string>
     <string name="option_system">System</string>

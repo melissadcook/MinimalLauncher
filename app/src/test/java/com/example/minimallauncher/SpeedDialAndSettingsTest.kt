@@ -30,6 +30,39 @@ class SpeedDialAndSettingsTest {
     }
 
     @Test
+    fun speedDialPreservesOrderOnUpdateRejectsInvalidPhonesAndRespectsMaxLimit() {
+        var list = SpeedDialRepository.addContact(emptyList(), "Mom", "306-555-0101")
+        val momId = list[0].id
+        list = SpeedDialRepository.addContact(list, "Dad", "306-555-0102")
+        list = SpeedDialRepository.addContact(list, "Sister", "306-555-0103")
+
+        // Updating an existing number keeps its original slot and id instead of moving to the end.
+        val updated = SpeedDialRepository.addContact(list, "Mom Mobile", "(306) 555-0101")
+        assertEquals(3, updated.size)
+        assertEquals(momId, updated[0].id)
+        assertEquals("Mom Mobile", updated[0].name)
+        assertEquals("Dad", updated[1].name)
+
+        // Numbers without dialable digits are rejected.
+        assertEquals(updated, SpeedDialRepository.addContact(updated, "Bad", "---"))
+        assertEquals(updated, SpeedDialRepository.addContact(updated, "Bad2", "+"))
+        assertEquals(updated, SpeedDialRepository.addContact(updated, "Bad3", "abc"))
+
+        // Filling up to MAX_CONTACTS caps new additions while still allowing in-place updates.
+        var full = emptyList<SpeedDialContact>()
+        for (i in 1..SpeedDialRepository.MAX_CONTACTS + 3) {
+            full = SpeedDialRepository.addContact(full, "Person $i", "306555${1000 + i}")
+        }
+        assertEquals(SpeedDialRepository.MAX_CONTACTS, full.size)
+        assertEquals("Person 1", full.first().name)
+        assertEquals("Person ${SpeedDialRepository.MAX_CONTACTS}", full.last().name)
+
+        val updatedAtCap = SpeedDialRepository.addContact(full, "Updated 1", "306-555-1001")
+        assertEquals(SpeedDialRepository.MAX_CONTACTS, updatedAtCap.size)
+        assertEquals("Updated 1", updatedAtCap.first().name)
+    }
+
+    @Test
     fun speedDialNormalizesPhoneNumbersPreservingLeadingPlus() {
         assertEquals("3065550101", SpeedDialRepository.normalizePhoneNumber("(306) 555-0101"))
         assertEquals("+13065550101", SpeedDialRepository.normalizePhoneNumber("+1 (306) 555-0101"))
