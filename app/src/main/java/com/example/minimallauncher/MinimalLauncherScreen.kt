@@ -40,6 +40,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -496,7 +497,8 @@ fun MinimalLauncherScreen(
                     triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
                     speedDialSheetMode = SpeedDialMode.MESSAGES
                 }
-                LauncherApp.PHONE -> {
+                LauncherApp.PHONE,
+                LauncherApp.CONTACTS -> {
                     triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
                     speedDialSheetMode = SpeedDialMode.PHONE
                 }
@@ -651,19 +653,56 @@ fun MinimalLauncherContent(
             }
         }
     ) { innerPadding ->
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentAlignment = Alignment.Center
+            contentAlignment = Alignment.TopCenter
         ) {
+            val viewportHeight = maxHeight
             Column(
                 modifier = Modifier
                     .widthIn(max = 520.dp)
-                    .fillMaxSize()
-                    .padding(horizontal = 28.dp, vertical = 20.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .heightIn(min = viewportHeight)
+                    .padding(horizontal = 28.dp)
+                    .padding(top = 8.dp, bottom = 16.dp)
             ) {
-                Spacer(modifier = Modifier.height(12.dp))
+                if (!isDefaultHome || onOpenCustomize != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!isDefaultHome) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .clickable(onClick = onRequestDefaultHome)
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = stringResource(id = R.string.set_default_home),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textDecoration = TextDecoration.Underline,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.width(1.dp))
+                        }
+
+                        if (onOpenCustomize != null) {
+                            CustomizeGearButton(onClick = onOpenCustomize)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                } else {
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -708,105 +747,125 @@ fun MinimalLauncherContent(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
+                Column(
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                    ) {
+                    if (showDividers) {
+                        AnimatedHairlineDivider(
+                            index = 0,
+                            entranceTrigger = entranceTrigger
+                        )
+                    }
+                    apps.forEachIndexed { index, app ->
+                        val isLaunchingThis = launchingApp == app
+                        val isOtherLaunching = launchingApp != null && !isLaunchingThis
+                        val rowShakeTrigger = if (shakeEvent?.first == app) shakeEvent.second else 0
+
+                        LauncherAppRow(
+                            app = app,
+                            index = index,
+                            iconStyle = iconStyle,
+                            rowSpacing = rowSpacing,
+                            showRowArrow = showRowArrows,
+                            entranceTrigger = entranceTrigger,
+                            isLaunching = isLaunchingThis,
+                            isReceded = isOtherLaunching,
+                            shakeTrigger = rowShakeTrigger,
+                            onClick = { bounds ->
+                                if (onAppClickWithBounds != null) {
+                                    onAppClickWithBounds(app, bounds)
+                                } else {
+                                    onAppClick(app)
+                                }
+                            },
+                            onLongClick = onAppLongClick?.let { handler -> { handler(app) } }
+                        )
                         if (showDividers) {
                             AnimatedHairlineDivider(
-                                index = 0,
+                                index = index + 1,
                                 entranceTrigger = entranceTrigger
                             )
-                        }
-                        apps.forEachIndexed { index, app ->
-                            val isLaunchingThis = launchingApp == app
-                            val isOtherLaunching = launchingApp != null && !isLaunchingThis
-                            val rowShakeTrigger = if (shakeEvent?.first == app) shakeEvent.second else 0
-
-                            LauncherAppRow(
-                                app = app,
-                                index = index,
-                                iconStyle = iconStyle,
-                                rowSpacing = rowSpacing,
-                                showRowArrow = showRowArrows,
-                                entranceTrigger = entranceTrigger,
-                                isLaunching = isLaunchingThis,
-                                isReceded = isOtherLaunching,
-                                shakeTrigger = rowShakeTrigger,
-                                onClick = { bounds ->
-                                    if (onAppClickWithBounds != null) {
-                                        onAppClickWithBounds(app, bounds)
-                                    } else {
-                                        onAppClick(app)
-                                    }
-                                },
-                                onLongClick = onAppLongClick?.let { handler -> { handler(app) } }
-                            )
-                            if (showDividers) {
-                                AnimatedHairlineDivider(
-                                    index = index + 1,
-                                    entranceTrigger = entranceTrigger
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                if (!isDefaultHome || onOpenCustomize != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (!isDefaultHome) {
-                            Box(
-                                modifier = Modifier
-                                    .heightIn(min = 44.dp)
-                                    .clickable(onClick = onRequestDefaultHome)
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                Text(
-                                    text = stringResource(id = R.string.set_default_home),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textDecoration = TextDecoration.Underline,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        } else {
-                            Spacer(modifier = Modifier.width(1.dp))
-                        }
-
-                        if (onOpenCustomize != null) {
-                            Box(
-                                modifier = Modifier
-                                    .heightIn(min = 44.dp)
-                                    .clickable(onClick = onOpenCustomize)
-                                    .padding(vertical = 10.dp, horizontal = 4.dp),
-                                contentAlignment = Alignment.CenterEnd
-                            ) {
-                                Text(
-                                    text = stringResource(id = R.string.customize_button),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-                                )
-                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CustomizeGearButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.90f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "customizeGearScale"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (isPressed) {
+            MaterialTheme.colorScheme.onBackground
+        } else {
+            MaterialTheme.colorScheme.background
+        },
+        animationSpec = tween(durationMillis = 120),
+        label = "customizeGearBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isPressed) {
+            MaterialTheme.colorScheme.onBackground
+        } else {
+            MaterialTheme.colorScheme.outline
+        },
+        animationSpec = tween(durationMillis = 120),
+        label = "customizeGearBorder"
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (isPressed) {
+            MaterialTheme.colorScheme.background
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(durationMillis = 120),
+        label = "customizeGearTint"
+    )
+
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .background(bgColor)
+            .border(
+                width = 1.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(0.dp)
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.ic_boring_settings),
+            contentDescription = stringResource(id = R.string.customize_button),
+            colorFilter = ColorFilter.tint(iconTint),
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 

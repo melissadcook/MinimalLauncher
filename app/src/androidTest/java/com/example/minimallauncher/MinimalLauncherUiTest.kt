@@ -48,6 +48,7 @@ class MinimalLauncherUiTest {
         composeRule.onNodeWithText("Text Messages").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Maps").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Phone").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Contacts").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Calculator").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Camera").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Photos").assertIsDisplayed().performClick()
@@ -60,6 +61,7 @@ class MinimalLauncherUiTest {
                 LauncherApp.TEXT_MESSAGES,
                 LauncherApp.MAPS,
                 LauncherApp.PHONE,
+                LauncherApp.CONTACTS,
                 LauncherApp.CALCULATOR,
                 LauncherApp.CAMERA,
                 LauncherApp.PHOTOS,

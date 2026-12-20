@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.CalendarContract
+import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Telephony
 import android.telecom.TelecomManager
@@ -32,6 +33,10 @@ enum class LauncherApp(
     PHONE(
         labelRes = R.string.app_phone,
         iconRes = R.drawable.ic_boring_phone
+    ),
+    CONTACTS(
+        labelRes = R.string.app_contacts,
+        iconRes = R.drawable.ic_boring_contacts
     ),
     CALCULATOR(
         labelRes = R.string.app_calculator,
@@ -122,6 +127,14 @@ object AppLauncher {
                 pm.getLaunchIntentForPackage("com.google.android.dialer")?.let(::add)
                 pm.getLaunchIntentForPackage("com.android.dialer")?.let(::add)
                 add(Intent(Intent.ACTION_DIAL))
+            }
+
+            LauncherApp.CONTACTS -> buildList {
+                pm.getLaunchIntentForPackage("com.google.android.contacts")?.let(::add)
+                add(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CONTACTS))
+                pm.getLaunchIntentForPackage("com.android.contacts")?.let(::add)
+                pm.getLaunchIntentForPackage("com.samsung.android.app.contacts")?.let(::add)
+                add(Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI))
             }
 
             LauncherApp.CALCULATOR -> buildList {

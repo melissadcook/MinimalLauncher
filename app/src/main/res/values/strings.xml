@@ -3,6 +3,7 @@
     <string name="app_text_messages">Text Messages</string>
     <string name="app_maps">Maps</string>
     <string name="app_phone">Phone</string>
+    <string name="app_contacts">Contacts</string>
     <string name="app_calculator">Calculator</string>
     <string name="app_camera">Camera</string>
     <string name="app_photos">Photos</string>

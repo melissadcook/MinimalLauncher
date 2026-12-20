@@ -12,6 +12,7 @@ class LauncherAppTest {
                 LauncherApp.TEXT_MESSAGES,
                 LauncherApp.MAPS,
                 LauncherApp.PHONE,
+                LauncherApp.CONTACTS,
                 LauncherApp.CALCULATOR,
                 LauncherApp.CAMERA,
                 LauncherApp.PHOTOS,
@@ -32,6 +33,9 @@ class LauncherAppTest {
 
         assertEquals(R.string.app_phone, LauncherApp.PHONE.labelRes)
         assertEquals(R.drawable.ic_boring_phone, LauncherApp.PHONE.iconRes)
+
+        assertEquals(R.string.app_contacts, LauncherApp.CONTACTS.labelRes)
+        assertEquals(R.drawable.ic_boring_contacts, LauncherApp.CONTACTS.iconRes)
 
         assertEquals(R.string.app_calculator, LauncherApp.CALCULATOR.labelRes)
         assertEquals(R.drawable.ic_boring_calculator, LauncherApp.CALCULATOR.iconRes)
