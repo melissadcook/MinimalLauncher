@@ -205,4 +205,84 @@ class SpeedDialAndSettingsTest {
             formatNextAlarmText(cal.timeInMillis, use24Hour = false, locale = Locale.US)
         )
     }
+
+    @Test
+    fun upgradeFromV1PrefsAndCorruptedTokensNeverLosesApps() {
+        // Simulates a v1.0.0 saved app_order (which pre-dated CONTACTS) plus corrupted/duplicate tokens.
+        val legacyOrder = "TEXT_MESSAGES,MAPS,PHONE,CALCULATOR,CAMERA,PHOTOS,CALENDAR,WEATHER"
+        val migrated = LauncherSettingsRepository.parseAppOrder(legacyOrder)
+        assertEquals(LauncherApp.entries.size, migrated.size)
+        assertTrue(LauncherApp.CONTACTS in migrated)
+        assertEquals(LauncherApp.TEXT_MESSAGES, migrated.first())
+        assertEquals(LauncherApp.CONTACTS, migrated.last())
+
+        val noisy = LauncherSettingsRepository.parseAppOrder("WEATHER, REMOVED_APP, PHONE, , PHONE")
+        assertEquals(LauncherApp.entries.size, noisy.size)
+        assertEquals(LauncherApp.WEATHER, noisy[0])
+        assertEquals(LauncherApp.PHONE, noisy[1])
+
+        // Even if corrupted storage hides every single app, visibleApps still guarantees Phone is shown.
+        val allHidden = LauncherSettings(hiddenApps = LauncherApp.entries.toSet())
+        assertEquals(listOf(LauncherApp.PHONE), allHidden.visibleApps)
+
+        val parsedHidden = LauncherSettingsRepository.parseHiddenApps("UNKNOWN, WEATHER, , CALENDAR")
+        assertEquals(setOf(LauncherApp.WEATHER, LauncherApp.CALENDAR), parsedHidden)
+    }
+
+    @Test
+    fun everyCustomizationEnumValueResolvesCleanly() {
+        val sampleMillis = Calendar.getInstance(Locale.US).apply {
+            set(2026, Calendar.DECEMBER, 20, 21, 45, 30)
+        }.timeInMillis
+
+        for (theme in ThemePreference.entries) {
+            val s = LauncherSettings(theme = theme)
+            s.resolveDarkTheme(true)
+            s.resolveDarkTheme(false)
+        }
+        for (tempUnit in TempUnit.entries) {
+            val s = LauncherSettings(tempUnit = tempUnit)
+            assertTrue(s.formatTemperature(-15).endsWith("°"))
+            assertTrue(s.formatTemperature(0).endsWith("°"))
+            assertTrue(s.formatTemperature(32).endsWith("°"))
+        }
+        for (clockFormat in ClockFormatPreference.entries) {
+            for (dateStyle in DateStylePreference.entries) {
+                for (showSeconds in listOf(false, true)) {
+                    for (showAmPm in listOf(false, true)) {
+                        val s = LauncherSettings(
+                            clockFormat = clockFormat,
+                            dateStyle = dateStyle,
+                            showClockSeconds = showSeconds,
+                            showAmPm = showAmPm
+                        )
+                        val display = formatClockDisplay(
+                            timeMillis = sampleMillis,
+                            use24Hour = s.resolve24HourFormat(false),
+                            showSeconds = s.showClockSeconds,
+                            showAmPm = s.showAmPm,
+                            dateStyle = s.dateStyle,
+                            locale = Locale.US
+                        )
+                        assertTrue(display.timeText.isNotBlank())
+                    }
+                }
+            }
+        }
+        for (textCase in TextCasePreference.entries) {
+            val s = LauncherSettings(textCase = textCase)
+                .withCustomAppLabel(LauncherApp.MAPS, "Nav")
+            for (app in LauncherApp.entries) {
+                assertTrue(s.formatAppLabel(app, app.name, Locale.US).isNotBlank())
+            }
+        }
+        assertTrue(AppLayoutPreference.entries.isNotEmpty())
+        assertTrue(AppAlignmentPreference.entries.isNotEmpty())
+        assertTrue(IconStylePreference.entries.isNotEmpty())
+        assertTrue(RowSpacingPreference.entries.isNotEmpty())
+        assertTrue(SwipeAction.entries.isNotEmpty())
+        assertTrue(FontPreference.entries.isNotEmpty())
+        assertTrue(TextSizePreference.entries.isNotEmpty())
+        assertTrue(ClockSizePreference.entries.isNotEmpty())
+    }
 }

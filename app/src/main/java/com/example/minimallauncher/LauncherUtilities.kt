@@ -14,6 +14,7 @@ import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,8 +26,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Immutable
 internal data class FlashlightState(
@@ -45,8 +47,14 @@ internal data class BatteryStatus(
 
 internal object FlashlightHelper {
 
+    @Volatile
+    private var cachedCameraId: String? = null
+    @Volatile
+    private var hasProbedCamera: Boolean = false
+
     fun findTorchCameraId(context: Context): String? {
-        return runCatching {
+        if (hasProbedCamera) return cachedCameraId
+        val found = runCatching {
             val cameraManager = context.getSystemService(CameraManager::class.java) ?: return null
             var fallbackId: String? = null
             for (cameraId in cameraManager.cameraIdList) {
@@ -57,7 +65,7 @@ internal object FlashlightHelper {
                 if (!hasFlash) continue
                 val facing = chars.get(CameraCharacteristics.LENS_FACING)
                 if (facing == CameraCharacteristics.LENS_FACING_BACK) {
-                    return cameraId
+                    return@runCatching cameraId
                 }
                 if (fallbackId == null) {
                     fallbackId = cameraId
@@ -65,6 +73,9 @@ internal object FlashlightHelper {
             }
             fallbackId
         }.getOrNull()
+        cachedCameraId = found
+        hasProbedCamera = true
+        return found
     }
 
     fun setTorchMode(context: Context, cameraId: String, enabled: Boolean): Boolean {
@@ -87,29 +98,40 @@ internal object FlashlightHelper {
 @Composable
 internal fun rememberFlashlightState(enabled: Boolean): FlashlightState {
     val context = LocalContext.current
-    val cameraId = remember(context, enabled) {
-        if (enabled) FlashlightHelper.findTorchCameraId(context) else null
-    }
+    var cameraId by remember(context) { mutableStateOf<String?>(null) }
     var isOn by remember(cameraId) { mutableStateOf(false) }
 
+    LaunchedEffect(context, enabled) {
+        if (!enabled) {
+            cameraId = null
+            isOn = false
+        } else {
+            cameraId = withContext(Dispatchers.IO) {
+                FlashlightHelper.findTorchCameraId(context.applicationContext)
+            }
+        }
+    }
+
     DisposableEffect(context, cameraId, enabled) {
-        if (!enabled || cameraId == null) {
+        val activeCameraId = cameraId
+        if (!enabled || activeCameraId == null) {
             return@DisposableEffect onDispose {}
         }
         val cameraManager = runCatching {
             context.getSystemService(CameraManager::class.java)
         }.getOrNull() ?: return@DisposableEffect onDispose {}
 
+        var disposed = false
         val mainHandler = Handler(Looper.getMainLooper())
         val callback = object : CameraManager.TorchCallback() {
             override fun onTorchModeChanged(id: String, modeEnabled: Boolean) {
-                if (id == cameraId) {
+                if (!disposed && id == activeCameraId) {
                     isOn = modeEnabled
                 }
             }
 
             override fun onTorchModeUnavailable(id: String) {
-                if (id == cameraId) {
+                if (!disposed && id == activeCameraId) {
                     isOn = false
                 }
             }
@@ -120,6 +142,8 @@ internal fun rememberFlashlightState(enabled: Boolean): FlashlightState {
         }.getOrDefault(false)
 
         onDispose {
+            disposed = true
+            mainHandler.removeCallbacksAndMessages(null)
             if (registered) {
                 runCatching { cameraManager.unregisterTorchCallback(callback) }
             }
@@ -279,5 +303,5 @@ internal fun formatNextAlarmText(
 ): String {
     val zoned = Instant.ofEpochMilli(triggerMillis).atZone(zoneId)
     val pattern = if (use24Hour) "EEE HH:mm" else "EEE h:mm a"
-    return DateTimeFormatter.ofPattern(pattern, locale).format(zoned)
+    return ClockFormatterCache.formatter(pattern, locale).format(zoned)
 }

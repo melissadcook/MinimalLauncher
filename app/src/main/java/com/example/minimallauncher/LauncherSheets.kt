@@ -789,7 +789,7 @@ fun CustomizationSheet(
             MinimalOptionGrid(
                 options = swipeOptions,
                 selected = settings.swipeLeftAction,
-                columns = 4,
+                columns = 3,
                 onSelect = { onUpdateSettings(settings.copy(swipeLeftAction = it)) }
             )
 
@@ -799,7 +799,7 @@ fun CustomizationSheet(
             MinimalOptionGrid(
                 options = swipeOptions,
                 selected = settings.swipeRightAction,
-                columns = 4,
+                columns = 3,
                 onSelect = { onUpdateSettings(settings.copy(swipeRightAction = it)) }
             )
 
@@ -993,6 +993,8 @@ fun CustomizationSheet(
                         selected = true,
                         onClick = {
                             confirmReset = false
+                            renamingApp = null
+                            renameDraft = ""
                             onResetDefaults()
                         }
                     )

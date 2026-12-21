@@ -205,7 +205,10 @@ fun MinimalLauncherScreen(
     var speedDialContacts by remember {
         mutableStateOf(SpeedDialRepository.load(context))
     }
-    var speedDialSheetMode by rememberSaveable { mutableStateOf<SpeedDialMode?>(null) }
+    var speedDialSheetModeName by rememberSaveable { mutableStateOf<String?>(null) }
+    val speedDialSheetMode = speedDialSheetModeName?.let { raw ->
+        SpeedDialMode.entries.firstOrNull { it.name == raw }
+    }
     var showCustomizationSheet by rememberSaveable { mutableStateOf(false) }
 
     val effectiveDarkTheme = settings.resolveDarkTheme(isSystemInDarkTheme())
@@ -373,7 +376,7 @@ fun MinimalLauncherScreen(
 
     LaunchedEffect(homePressSignal) {
         if (homePressSignal > 0) {
-            speedDialSheetMode = null
+            speedDialSheetModeName = null
             showCustomizationSheet = false
             if (scrollState.value > 0) {
                 scrollState.animateScrollTo(0)
@@ -640,12 +643,12 @@ fun MinimalLauncherScreen(
             when (app) {
                 LauncherApp.TEXT_MESSAGES -> {
                     triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
-                    speedDialSheetMode = SpeedDialMode.MESSAGES
+                    speedDialSheetModeName = SpeedDialMode.MESSAGES.name
                 }
                 LauncherApp.PHONE,
                 LauncherApp.CONTACTS -> {
                     triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
-                    speedDialSheetMode = SpeedDialMode.PHONE
+                    speedDialSheetModeName = SpeedDialMode.PHONE.name
                 }
                 else -> Unit
             }
@@ -671,7 +674,7 @@ fun MinimalLauncherScreen(
         onMessageContact = messageContact,
         onManageContacts = {
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-            speedDialSheetMode = SpeedDialMode.MESSAGES
+            speedDialSheetModeName = SpeedDialMode.MESSAGES.name
         },
         onAppClick = {},
         onAppClickWithBounds = launchAppAction,
@@ -683,13 +686,13 @@ fun MinimalLauncherScreen(
         SpeedDialSheet(
             mode = activeSpeedDialMode,
             contacts = speedDialContacts,
-            onDismiss = { speedDialSheetMode = null },
+            onDismiss = { speedDialSheetModeName = null },
             onMessageContact = { contact ->
-                speedDialSheetMode = null
+                speedDialSheetModeName = null
                 messageContact(contact)
             },
             onCallContact = { contact ->
-                speedDialSheetMode = null
+                speedDialSheetModeName = null
                 callContact(contact)
             },
             onPickContact = {
@@ -736,7 +739,7 @@ fun MinimalLauncherScreen(
             onUpdateSettings = onUpdateSettings,
             onOpenSpeedDial = {
                 showCustomizationSheet = false
-                speedDialSheetMode = SpeedDialMode.MESSAGES
+                speedDialSheetModeName = SpeedDialMode.MESSAGES.name
             },
             onResetDefaults = {
                 onUpdateSettings(LauncherSettings())
@@ -1441,7 +1444,7 @@ private fun LauncherAppRow(
                             .size(16.dp)
                             .graphicsLayer {
                                 alpha = 0.25f + 0.75f * highlightProgress
-                                translationX = arrowShiftPx * highlightProgress
+                                translationX = -arrowShiftPx * highlightProgress
                             }
                     )
                 }
@@ -1581,22 +1584,22 @@ private fun LauncherAppGridTile(
                 onClick = { onClick(tileBounds) },
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 10.dp, vertical = rowSpacing.verticalPaddingDp.dp),
+            .padding(horizontal = 8.dp, vertical = rowSpacing.verticalPaddingDp.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         when (iconStyle) {
             IconStylePreference.BOXED -> {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(28.dp)
                         .drawBehind {
                             if (highlightProgress > 0.001f) {
                                 drawRect(color = fgColor.copy(alpha = highlightProgress))
                             }
                         }
                         .border(1.dp, fgColor, RoundedCornerShape(0.dp))
-                        .padding(7.dp),
+                        .padding(6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
@@ -1622,9 +1625,13 @@ private fun LauncherAppGridTile(
 
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyLarge,
+            style = if (iconStyle == IconStylePreference.TEXT_ONLY) {
+                MaterialTheme.typography.bodyLarge
+            } else {
+                MaterialTheme.typography.bodyMedium
+            },
             color = fgColor,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )

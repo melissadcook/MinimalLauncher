@@ -87,7 +87,7 @@ internal data class ClockDisplay(
     val dateText: String
 )
 
-private object ClockFormatterCache {
+internal object ClockFormatterCache {
     private val cache = ConcurrentHashMap<Pair<String, Locale>, DateTimeFormatter>()
 
     fun formatter(pattern: String, locale: Locale): DateTimeFormatter =
