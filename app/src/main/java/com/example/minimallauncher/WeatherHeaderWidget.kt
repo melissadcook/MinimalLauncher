@@ -2,7 +2,6 @@ package com.example.minimallauncher
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -47,10 +46,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -61,7 +62,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -76,13 +76,13 @@ internal fun WeatherHeaderWidget(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
-    val slideOffsetPx = with(density) { 14.dp.toPx() }
+    val slideOffsetPx = with(density) { 6.dp.toPx() }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     var widgetBounds by remember { mutableStateOf<Rect?>(null) }
 
-    val entranceProgress = remember { Animatable(if (entranceTrigger > 0) 0f else 1f) }
-    val accentSweep = remember { Animatable(if (entranceTrigger > 0) 0f else 1f) }
+    val entranceProgress = remember { Animatable(1f) }
+    val accentSweep = remember { Animatable(1f) }
 
     LaunchedEffect(entranceTrigger) {
         if (entranceTrigger == 0) {
@@ -90,50 +90,35 @@ internal fun WeatherHeaderWidget(
             accentSweep.snapTo(1f)
         } else {
             entranceProgress.snapTo(0f)
-            accentSweep.snapTo(0f)
+            accentSweep.snapTo(0.2f)
             launch {
-                delay(50L)
                 entranceProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 320, easing = ExpoOutEasing)
+                    animationSpec = tween(durationMillis = 160, easing = ExpoOutEasing)
                 )
             }
             launch {
-                delay(140L)
                 accentSweep.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 380, easing = ExpoOutEasing)
+                    animationSpec = tween(durationMillis = 220, easing = ExpoOutEasing)
                 )
             }
         }
     }
 
-    val badgeScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "weatherBadgeScale"
-    )
-    val badgeBgColor by animateColorAsState(
-        targetValue = if (isPressed) {
-            MaterialTheme.colorScheme.onBackground
+    val pressProgress by animateFloatAsState(
+        targetValue = if (isPressed) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 0)
         } else {
-            MaterialTheme.colorScheme.background
+            tween(durationMillis = 110, easing = FastOutSlowInEasing)
         },
-        animationSpec = tween(durationMillis = 140),
-        label = "weatherBadgeBg"
+        label = "weatherPress"
     )
-    val badgeIconColor by animateColorAsState(
-        targetValue = if (isPressed) {
-            MaterialTheme.colorScheme.background
-        } else {
-            MaterialTheme.colorScheme.onBackground
-        },
-        animationSpec = tween(durationMillis = 140),
-        label = "weatherBadgeIcon"
-    )
+
+    val bgColor = MaterialTheme.colorScheme.background
+    val fgColor = MaterialTheme.colorScheme.onBackground
+    val iconColor = lerp(fgColor, bgColor, pressProgress)
 
     val snapshot = (weatherState as? WeatherUiState.Ready)?.snapshot
     val isRefreshing = (weatherState as? WeatherUiState.Ready)?.isRefreshing == true ||
@@ -170,8 +155,8 @@ internal fun WeatherHeaderWidget(
         WeatherUiState.Unavailable -> stringResource(id = R.string.weather_unavailable)
     }
     val tempStyle = MaterialTheme.typography.displayMedium.copy(
-        fontSize = 28.sp,
-        lineHeight = 36.sp,
+        fontSize = 26.sp,
+        lineHeight = 34.sp,
         fontWeight = FontWeight.Normal
     )
 
@@ -182,8 +167,9 @@ internal fun WeatherHeaderWidget(
                 widgetBounds = coords.boundsInRoot()
             }
             .graphicsLayer {
-                alpha = entranceProgress.value
-                translationY = (1f - entranceProgress.value) * slideOffsetPx
+                val p = entranceProgress.value
+                alpha = 0.85f + 0.15f * p
+                translationY = (1f - p) * slideOffsetPx
             }
             .combinedClickable(
                 interactionSource = interactionSource,
@@ -201,14 +187,17 @@ internal fun WeatherHeaderWidget(
                 modifier = Modifier
                     .size(30.dp)
                     .graphicsLayer {
-                        scaleX = badgeScale
-                        scaleY = badgeScale
+                        val s = 1f - 0.08f * pressProgress
+                        scaleX = s
+                        scaleY = s
                         alpha = refreshPulseAlpha
                     }
-                    .background(badgeBgColor)
+                    .drawBehind {
+                        drawRect(color = lerp(bgColor, fgColor, pressProgress))
+                    }
                     .border(
                         width = 1.dp,
-                        color = MaterialTheme.colorScheme.onBackground,
+                        color = fgColor,
                         shape = RoundedCornerShape(0.dp)
                     )
                     .padding(5.dp),
@@ -217,7 +206,7 @@ internal fun WeatherHeaderWidget(
                 Image(
                     painter = painterResource(id = iconRes),
                     contentDescription = null,
-                    colorFilter = ColorFilter.tint(badgeIconColor),
+                    colorFilter = ColorFilter.tint(iconColor),
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -226,7 +215,9 @@ internal fun WeatherHeaderWidget(
                 Text(
                     text = tempLabel,
                     style = tempStyle,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = fgColor,
+                    maxLines = 1,
+                    softWrap = false
                 )
             } else {
                 AnimatedContent(
@@ -234,12 +225,12 @@ internal fun WeatherHeaderWidget(
                     transitionSpec = {
                         (slideInVertically(
                             animationSpec = spring(
-                                dampingRatio = 0.8f,
-                                stiffness = Spring.StiffnessMediumLow
+                                dampingRatio = 0.82f,
+                                stiffness = Spring.StiffnessMedium
                             )
-                        ) { it / 2 } + fadeIn(tween(200)))
+                        ) { it / 2 } + fadeIn(tween(150)))
                             .togetherWith(
-                                slideOutVertically(tween(160)) { -it / 2 } + fadeOut(tween(140))
+                                slideOutVertically(tween(130)) { -it / 2 } + fadeOut(tween(110))
                             )
                             .using(SizeTransform(clip = true))
                     },
@@ -248,7 +239,9 @@ internal fun WeatherHeaderWidget(
                     Text(
                         text = temp,
                         style = tempStyle,
-                        color = MaterialTheme.colorScheme.onBackground
+                        color = fgColor,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -275,7 +268,7 @@ internal fun WeatherHeaderWidget(
                     scaleX = accentSweep.value
                     transformOrigin = TransformOrigin(1f, 0.5f)
                 }
-                .background(MaterialTheme.colorScheme.onBackground)
+                .background(fgColor)
         )
     }
 }

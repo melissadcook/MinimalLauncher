@@ -63,6 +63,33 @@ class SpeedDialAndSettingsTest {
     }
 
     @Test
+    fun speedDialReordersAndSanitizesContacts() {
+        var list = SpeedDialRepository.addContact(emptyList(), "  Mom \n Mobile  ", "306-555-0101")
+        list = SpeedDialRepository.addContact(list, "Dad", "306-555-0102")
+        list = SpeedDialRepository.addContact(list, "Sister", "306-555-0103")
+
+        assertEquals("Mom Mobile", list[0].name)
+
+        // Move Sister up into the top slot and verify boundary clamping.
+        val sisterId = list[2].id
+        val movedUp = SpeedDialRepository.moveContact(list, sisterId, -1)
+        assertEquals(listOf("Mom Mobile", "Sister", "Dad"), movedUp.map { it.name })
+
+        val movedTop = SpeedDialRepository.moveContact(movedUp, sisterId, -5)
+        assertEquals(listOf("Sister", "Mom Mobile", "Dad"), movedTop.map { it.name })
+
+        // Moving an unknown ID or past boundaries is a no-op.
+        assertEquals(movedTop, SpeedDialRepository.moveContact(movedTop, "missing-id", 1))
+        assertEquals(movedTop, SpeedDialRepository.moveContact(movedTop, sisterId, -1))
+
+        // Long names and phone strings are bounded cleanly.
+        val longName = "A".repeat(120)
+        val longAdded = SpeedDialRepository.addContact(emptyList(), longName, "1".repeat(50))
+        assertEquals(SpeedDialRepository.MAX_NAME_LENGTH, longAdded[0].name.length)
+        assertEquals(SpeedDialRepository.MAX_PHONE_LENGTH, longAdded[0].phoneNumber.length)
+    }
+
+    @Test
     fun speedDialNormalizesPhoneNumbersPreservingLeadingPlus() {
         assertEquals("3065550101", SpeedDialRepository.normalizePhoneNumber("(306) 555-0101"))
         assertEquals("+13065550101", SpeedDialRepository.normalizePhoneNumber("+1 (306) 555-0101"))

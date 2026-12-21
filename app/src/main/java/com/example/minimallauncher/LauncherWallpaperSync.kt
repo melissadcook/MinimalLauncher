@@ -36,26 +36,47 @@ object LauncherWallpaperSync {
         val targetKey = themeKey(isDarkTheme)
 
         withContext(Dispatchers.IO) {
-            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            if (prefs.getString(KEY_SYNCED_THEME, null) == targetKey) {
+            val prefs = runCatching {
+                appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            }.getOrNull() ?: return@withContext false
+
+            val currentKey = runCatching {
+                prefs.getString(KEY_SYNCED_THEME, null)
+            }.getOrNull()
+            if (currentKey == targetKey) {
                 return@withContext false
             }
 
             val updated = applySolidHomeWallpaper(appContext, wallpaperColor(isDarkTheme))
             if (updated) {
-                prefs.edit { putString(KEY_SYNCED_THEME, targetKey) }
+                runCatching {
+                    prefs.edit { putString(KEY_SYNCED_THEME, targetKey) }
+                }
             }
             updated
         }
     }
 
     private fun applySolidHomeWallpaper(context: Context, @ColorInt color: Int): Boolean {
-        val wallpaperManager = WallpaperManager.getInstance(context)
-        if (!wallpaperManager.isWallpaperSupported || !wallpaperManager.isSetWallpaperAllowed) {
+        val wallpaperManager = runCatching {
+            WallpaperManager.getInstance(context)
+        }.getOrNull() ?: return false
+
+        val allowed = runCatching {
+            wallpaperManager.isWallpaperSupported && wallpaperManager.isSetWallpaperAllowed
+        }.getOrDefault(false)
+        if (!allowed) {
             return false
         }
 
-        val bitmap = createBitmap(WALLPAPER_TILE_SIZE_PX, WALLPAPER_TILE_SIZE_PX)
+        val bitmap = try {
+            createBitmap(WALLPAPER_TILE_SIZE_PX, WALLPAPER_TILE_SIZE_PX)
+        } catch (_: OutOfMemoryError) {
+            return false
+        } catch (_: RuntimeException) {
+            return false
+        }
+
         return try {
             bitmap.eraseColor(color)
             wallpaperManager.setBitmap(
@@ -68,6 +89,10 @@ object LauncherWallpaperSync {
         } catch (_: IOException) {
             false
         } catch (_: SecurityException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        } catch (_: OutOfMemoryError) {
             false
         } finally {
             bitmap.recycle()

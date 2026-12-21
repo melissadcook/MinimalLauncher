@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,8 +44,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
@@ -61,7 +65,8 @@ fun SpeedDialSheet(
     onCallContact: (SpeedDialContact) -> Unit,
     onPickContact: () -> Unit,
     onAddManualContact: (name: String, phone: String) -> Unit,
-    onRemoveContact: (SpeedDialContact) -> Unit
+    onRemoveContact: (SpeedDialContact) -> Unit,
+    onMoveContact: (SpeedDialContact, Int) -> Unit = { _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isEditing by remember { mutableStateOf(false) }
@@ -110,7 +115,7 @@ fun SpeedDialSheet(
                     color = MaterialTheme.colorScheme.onBackground
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (contacts.isNotEmpty()) {
                         MinimalActionPill(
                             label = if (isEditing) {
@@ -154,11 +159,13 @@ fun SpeedDialSheet(
                 )
                 HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
             } else {
-                contacts.forEach { contact ->
+                contacts.forEachIndexed { index, contact ->
                     SpeedDialContactRow(
                         contact = contact,
                         mode = mode,
                         isEditing = isEditing,
+                        canMoveUp = index > 0,
+                        canMoveDown = index < contacts.lastIndex,
                         onPrimaryClick = {
                             if (mode == SpeedDialMode.MESSAGES) {
                                 onMessageContact(contact)
@@ -173,6 +180,8 @@ fun SpeedDialSheet(
                                 onMessageContact(contact)
                             }
                         },
+                        onMoveUp = { onMoveContact(contact, -1) },
+                        onMoveDown = { onMoveContact(contact, 1) },
                         onRemove = { onRemoveContact(contact) }
                     )
                     HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
@@ -202,6 +211,16 @@ fun SpeedDialSheet(
 
                 if (showManualForm) {
                     Spacer(modifier = Modifier.height(14.dp))
+                    val canSave = draftName.isNotBlank() &&
+                        SpeedDialRepository.normalizePhoneNumber(draftPhone).isNotEmpty()
+                    val saveDraft = {
+                        if (canSave) {
+                            onAddManualContact(draftName, draftPhone)
+                            draftName = ""
+                            draftPhone = ""
+                            showManualForm = false
+                        }
+                    }
                     val fieldColors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = MaterialTheme.colorScheme.onBackground,
                         unfocusedBorderColor = MaterialTheme.colorScheme.outline,
@@ -213,45 +232,51 @@ fun SpeedDialSheet(
                     )
                     OutlinedTextField(
                         value = draftName,
-                        onValueChange = { draftName = it },
+                        onValueChange = { draftName = it.take(SpeedDialRepository.MAX_NAME_LENGTH) },
                         label = { Text(stringResource(id = R.string.speed_dial_name_label)) },
                         singleLine = true,
                         shape = RoundedCornerShape(0.dp),
                         colors = fieldColors,
                         keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Next
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = draftPhone,
-                        onValueChange = { draftPhone = it },
+                        onValueChange = { draftPhone = it.take(SpeedDialRepository.MAX_PHONE_LENGTH) },
                         label = { Text(stringResource(id = R.string.speed_dial_phone_label)) },
                         singleLine = true,
                         shape = RoundedCornerShape(0.dp),
                         colors = fieldColors,
                         keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Phone
+                            keyboardType = KeyboardType.Phone,
+                            imeAction = ImeAction.Done
                         ),
+                        keyboardActions = KeyboardActions(onDone = { saveDraft() }),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    val canSave = draftName.isNotBlank() &&
-                        SpeedDialRepository.normalizePhoneNumber(draftPhone).isNotEmpty()
                     MinimalOutlineButton(
                         label = stringResource(id = R.string.action_save),
                         filled = canSave,
                         enabled = canSave,
-                        onClick = {
-                            onAddManualContact(draftName, draftPhone)
-                            draftName = ""
-                            draftPhone = ""
-                            showManualForm = false
-                        },
+                        onClick = saveDraft,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+            } else {
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = stringResource(
+                        id = R.string.speed_dial_max_reached,
+                        SpeedDialRepository.MAX_CONTACTS
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
@@ -262,18 +287,22 @@ private fun SpeedDialContactRow(
     contact: SpeedDialContact,
     mode: SpeedDialMode,
     isEditing: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
     onPrimaryClick: () -> Unit,
     onSecondaryClick: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onRemove: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .clickable(enabled = !isEditing, onClick = onPrimaryClick)
+            .clickable(enabled = !isEditing, role = Role.Button, onClick = onPrimaryClick)
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -293,6 +322,18 @@ private fun SpeedDialContactRow(
         }
 
         if (isEditing) {
+            MinimalSquareIconButton(
+                symbol = "↑",
+                description = stringResource(id = R.string.content_desc_move_up, contact.name),
+                enabled = canMoveUp,
+                onClick = onMoveUp
+            )
+            MinimalSquareIconButton(
+                symbol = "↓",
+                description = stringResource(id = R.string.content_desc_move_down, contact.name),
+                enabled = canMoveDown,
+                onClick = onMoveDown
+            )
             MinimalActionPill(
                 label = stringResource(id = R.string.action_remove),
                 selected = true,
@@ -313,7 +354,7 @@ private fun SpeedDialContactRow(
                 modifier = Modifier
                     .size(40.dp)
                     .border(1.dp, MaterialTheme.colorScheme.onBackground, RoundedCornerShape(0.dp))
-                    .clickable(onClick = onSecondaryClick)
+                    .clickable(role = Role.Button, onClick = onSecondaryClick)
                     .padding(9.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -339,6 +380,7 @@ fun CustomizationSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var confirmReset by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -652,7 +694,7 @@ fun CustomizationSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clickable(onClick = onOpenSpeedDial)
+                    .clickable(role = Role.Button, onClick = onOpenSpeedDial)
                     .padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -675,11 +717,13 @@ fun CustomizationSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             // Home Screen Apps visibility & order
+            val visibleCount = settings.visibleApps.size
             SettingSectionLabel(text = stringResource(id = R.string.setting_home_apps))
             Spacer(modifier = Modifier.height(4.dp))
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
             settings.appOrder.forEachIndexed { index, app ->
                 val isVisible = app !in settings.hiddenApps
+                val canToggleVisibility = !isVisible || visibleCount > 1
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -695,6 +739,7 @@ fun CustomizationSheet(
                             stringResource(id = R.string.option_off)
                         },
                         selected = isVisible,
+                        enabled = canToggleVisibility,
                         onClick = { onUpdateSettings(settings.withAppVisibilityToggled(app)) }
                     )
 
@@ -743,19 +788,50 @@ fun CustomizationSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 44.dp)
-                    .clickable(onClick = onResetDefaults)
-                    .padding(vertical = 8.dp),
-                contentAlignment = Alignment.CenterStart
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = stringResource(id = R.string.action_reset_defaults),
-                    style = MaterialTheme.typography.bodySmall,
-                    textDecoration = TextDecoration.Underline,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (confirmReset) {
+                    MinimalActionPill(
+                        label = stringResource(id = R.string.action_confirm_reset),
+                        selected = true,
+                        onClick = {
+                            confirmReset = false
+                            onResetDefaults()
+                        }
+                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .clickable(role = Role.Button) { confirmReset = false }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.action_cancel),
+                            style = MaterialTheme.typography.bodySmall,
+                            textDecoration = TextDecoration.Underline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .clickable(role = Role.Button) { confirmReset = true }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.action_reset_defaults),
+                            style = MaterialTheme.typography.bodySmall,
+                            textDecoration = TextDecoration.Underline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
     }
@@ -821,7 +897,8 @@ private fun <T> MinimalSegmentedRow(
                     .background(
                         if (isSelected) MaterialTheme.colorScheme.onBackground else Color.Transparent
                     )
-                    .clickable { onSelect(value) }
+                    .semantics { this.selected = isSelected }
+                    .clickable(role = Role.Tab) { onSelect(value) }
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -854,26 +931,38 @@ private fun MinimalActionPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
+    val borderColor = if (enabled) {
+        MaterialTheme.colorScheme.onBackground
+    } else {
+        MaterialTheme.colorScheme.outline
+    }
+    val bgColor = when {
+        !enabled && selected -> MaterialTheme.colorScheme.outline
+        selected -> MaterialTheme.colorScheme.onBackground
+        else -> Color.Transparent
+    }
+    val textColor = when {
+        !enabled && selected -> MaterialTheme.colorScheme.onSurfaceVariant
+        selected -> MaterialTheme.colorScheme.background
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.onBackground
+    }
+
     Box(
         modifier = modifier
-            .border(1.dp, MaterialTheme.colorScheme.onBackground, RoundedCornerShape(0.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.onBackground else Color.Transparent
-            )
-            .clickable(onClick = onClick)
+            .border(1.dp, borderColor, RoundedCornerShape(0.dp))
+            .background(bgColor)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
-            color = if (selected) {
-                MaterialTheme.colorScheme.background
-            } else {
-                MaterialTheme.colorScheme.onBackground
-            }
+            color = textColor
         )
     }
 }
@@ -907,7 +996,7 @@ private fun MinimalOutlineButton(
             .heightIn(min = 44.dp)
             .border(1.dp, borderColor, RoundedCornerShape(0.dp))
             .background(bgColor)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -944,7 +1033,7 @@ private fun MinimalSquareIconButton(
             .size(36.dp)
             .border(1.dp, borderColor, RoundedCornerShape(0.dp))
             .semantics { contentDescription = description }
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Text(

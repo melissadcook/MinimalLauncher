@@ -14,24 +14,22 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.ContactsContract
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -76,13 +74,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -91,6 +90,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -103,6 +103,9 @@ import com.example.minimallauncher.ui.theme.MinimalLauncherTheme
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private const val LAUNCH_DEBOUNCE_MS = 320L
+private const val RESUME_ANIMATION_THRESHOLD_MS = 350L
 
 @Composable
 fun MinimalLauncherScreen(
@@ -117,6 +120,7 @@ fun MinimalLauncherScreen(
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val scrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
 
     val systemClock = rememberSystemClockState(showSeconds = settings.showClockSeconds)
@@ -139,7 +143,7 @@ fun MinimalLauncherScreen(
     val triggerHaptic: (Int) -> Unit = remember(view, settings.hapticFeedback) {
         { constant ->
             if (settings.hapticFeedback) {
-                view.performHapticFeedback(constant)
+                runCatching { view.performHapticFeedback(constant) }
             }
         }
     }
@@ -158,6 +162,7 @@ fun MinimalLauncherScreen(
     }
     var hasAutoPrompted by rememberSaveable { mutableStateOf(false) }
     var manualPromptStartedAt by remember { mutableLongStateOf(0L) }
+    var lastLaunchElapsedMs by remember { mutableLongStateOf(0L) }
     var entranceTrigger by remember { mutableIntStateOf(0) }
     var launchingApp by remember { mutableStateOf<LauncherApp?>(null) }
     var shakeCounter by remember { mutableIntStateOf(0) }
@@ -166,6 +171,7 @@ fun MinimalLauncherScreen(
     var weatherCheckTrigger by remember { mutableIntStateOf(0) }
     var pendingForceWeatherRefresh by remember { mutableStateOf(false) }
     var lastFetchFailed by remember { mutableStateOf(false) }
+    var lastFailedAtElapsedMs by remember { mutableLongStateOf(0L) }
     var weatherState by remember {
         mutableStateOf<WeatherUiState>(
             WeatherRepository.loadCached(context)?.let { WeatherUiState.Ready(it) }
@@ -176,8 +182,8 @@ fun MinimalLauncherScreen(
     var speedDialContacts by remember {
         mutableStateOf(SpeedDialRepository.load(context))
     }
-    var speedDialSheetMode by remember { mutableStateOf<SpeedDialMode?>(null) }
-    var showCustomizationSheet by remember { mutableStateOf(false) }
+    var speedDialSheetMode by rememberSaveable { mutableStateOf<SpeedDialMode?>(null) }
+    var showCustomizationSheet by rememberSaveable { mutableStateOf(false) }
 
     val effectiveDarkTheme = settings.resolveDarkTheme(isSystemInDarkTheme())
     val effectiveReducedMotion = settings.reducedMotion || systemReducedMotion
@@ -186,27 +192,44 @@ fun MinimalLauncherScreen(
     val currentLastFetchFailed by rememberUpdatedState(lastFetchFailed)
     val currentShowWeather by rememberUpdatedState(settings.showWeatherWidget)
 
+    val canLaunchNow: () -> Boolean = remember {
+        {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastLaunchElapsedMs < LAUNCH_DEBOUNCE_MS) {
+                false
+            } else {
+                lastLaunchElapsedMs = now
+                true
+            }
+        }
+    }
+
     val requestForceWeatherRefresh: () -> Unit = remember {
         {
             pendingForceWeatherRefresh = true
+            lastFailedAtElapsedMs = 0L
             weatherCheckTrigger += 1
         }
     }
 
     val callContact: (SpeedDialContact) -> Unit = remember(context, resources, triggerHaptic, showSnackbar) {
         { contact ->
-            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-            if (!SpeedDialLauncher.openDialer(context, contact.phoneNumber)) {
-                showSnackbar(resources.getString(R.string.speed_dial_contact_unavailable, contact.name))
+            if (canLaunchNow()) {
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                if (!SpeedDialLauncher.openDialer(context, contact.phoneNumber)) {
+                    showSnackbar(resources.getString(R.string.speed_dial_contact_unavailable, contact.name))
+                }
             }
         }
     }
 
     val messageContact: (SpeedDialContact) -> Unit = remember(context, resources, triggerHaptic, showSnackbar) {
         { contact ->
-            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-            if (!SpeedDialLauncher.openMessages(context, contact.phoneNumber)) {
-                showSnackbar(resources.getString(R.string.speed_dial_contact_unavailable, contact.name))
+            if (canLaunchNow()) {
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                if (!SpeedDialLauncher.openMessages(context, contact.phoneNumber)) {
+                    showSnackbar(resources.getString(R.string.speed_dial_contact_unavailable, contact.name))
+                }
             }
         }
     }
@@ -249,6 +272,10 @@ fun MinimalLauncherScreen(
                 context.startActivity(DefaultHomeManager.createHomeSettingsIntent())
             } catch (_: ActivityNotFoundException) {
                 // Ignore if device has no Home settings screen.
+            } catch (_: SecurityException) {
+                // Family Link or device policy may restrict Home settings.
+            } catch (_: RuntimeException) {
+                // Ignore unexpected OEM settings failure.
             }
         }
     }
@@ -260,11 +287,12 @@ fun MinimalLauncherScreen(
                 homeRoleLauncher.launch(DefaultHomeManager.createRequestDefaultHomeIntent(context))
             } catch (_: ActivityNotFoundException) {
                 manualPromptStartedAt = 0L
-                try {
-                    context.startActivity(DefaultHomeManager.createHomeSettingsIntent())
-                } catch (_: ActivityNotFoundException) {
-                    // Ignore if neither role prompt nor settings activity is available.
-                }
+                runCatching { context.startActivity(DefaultHomeManager.createHomeSettingsIntent()) }
+            } catch (_: SecurityException) {
+                manualPromptStartedAt = 0L
+                runCatching { context.startActivity(DefaultHomeManager.createHomeSettingsIntent()) }
+            } catch (_: IllegalStateException) {
+                manualPromptStartedAt = 0L
             }
         }
     }
@@ -273,19 +301,48 @@ fun MinimalLauncherScreen(
         if (homePressSignal > 0) {
             speedDialSheetMode = null
             showCustomizationSheet = false
+            if (scrollState.value > 0) {
+                scrollState.animateScrollTo(0)
+            }
         }
     }
 
     DisposableEffect(context, lifecycleOwner) {
+        var pausedAtElapsedMs = 0L
+        var wasStopped = false
+
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                isDefaultHome = DefaultHomeManager.isDefaultHome(context)
-                systemReducedMotion = LauncherSettingsRepository.isSystemReducedMotion(context)
-                launchingApp = null
-                entranceTrigger += 1
-                if (currentShowWeather) {
-                    weatherCheckTrigger += 1
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    pausedAtElapsedMs = SystemClock.elapsedRealtime()
                 }
+                Lifecycle.Event.ON_STOP -> {
+                    wasStopped = true
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    val now = SystemClock.elapsedRealtime()
+                    val awayDuration = if (pausedAtElapsedMs > 0L) now - pausedAtElapsedMs else Long.MAX_VALUE
+                    isDefaultHome = DefaultHomeManager.isDefaultHome(context)
+                    systemReducedMotion = LauncherSettingsRepository.isSystemReducedMotion(context)
+                    launchingApp = null
+
+                    if (wasStopped) {
+                        wasStopped = false
+                        if (scrollState.value > 0) {
+                            coroutineScope.launch { scrollState.scrollTo(0) }
+                        }
+                    }
+
+                    // Only play subtle settle when returning from another app or cold start,
+                    // not when a brief system dialog or permission prompt dismisses.
+                    if (awayDuration >= RESUME_ANIMATION_THRESHOLD_MS) {
+                        entranceTrigger += 1
+                    }
+                    if (currentShowWeather) {
+                        weatherCheckTrigger += 1
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -295,12 +352,13 @@ fun MinimalLauncherScreen(
         }
     }
 
-    DisposableEffect(context, view, lifecycleOwner, settings.showWeatherWidget) {
+    DisposableEffect(context, lifecycleOwner, settings.showWeatherWidget) {
         if (!settings.showWeatherWidget) {
             return@DisposableEffect onDispose {}
         }
 
         var disposed = false
+        val mainHandler = Handler(Looper.getMainLooper())
 
         val wakeReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -315,17 +373,22 @@ fun MinimalLauncherScreen(
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_SCREEN_ON)
         }
-        ContextCompat.registerReceiver(
-            context,
-            wakeReceiver,
-            wakeFilter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
+        val wakeRegistered = runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                wakeReceiver,
+                wakeFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            true
+        }.getOrDefault(false)
 
-        val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
+        val connectivityManager = runCatching {
+            context.getSystemService(ConnectivityManager::class.java)
+        }.getOrNull()
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                view.post {
+                mainHandler.post {
                     if (disposed ||
                         !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
                     ) {
@@ -334,12 +397,13 @@ fun MinimalLauncherScreen(
                     if (currentLastFetchFailed ||
                         WeatherRepository.isStale((currentWeatherState as? WeatherUiState.Ready)?.snapshot)
                     ) {
+                        lastFailedAtElapsedMs = 0L
                         weatherCheckTrigger += 1
                     }
                 }
             }
         }
-        val networkRegistered = try {
+        val networkRegistered = runCatching {
             if (connectivityManager != null) {
                 val request = NetworkRequest.Builder()
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -349,25 +413,16 @@ fun MinimalLauncherScreen(
             } else {
                 false
             }
-        } catch (_: SecurityException) {
-            false
-        } catch (_: RuntimeException) {
-            false
-        }
+        }.getOrDefault(false)
 
         onDispose {
             disposed = true
-            try {
-                context.unregisterReceiver(wakeReceiver)
-            } catch (_: IllegalArgumentException) {
-                // Receiver already unregistered.
+            mainHandler.removeCallbacksAndMessages(null)
+            if (wakeRegistered) {
+                runCatching { context.unregisterReceiver(wakeReceiver) }
             }
             if (networkRegistered) {
-                try {
-                    connectivityManager?.unregisterNetworkCallback(networkCallback)
-                } catch (_: IllegalArgumentException) {
-                    // Callback already unregistered.
-                }
+                runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
             }
         }
     }
@@ -397,7 +452,7 @@ fun MinimalLauncherScreen(
 
     LaunchedEffect(launchingApp) {
         if (launchingApp != null) {
-            delay(650L)
+            delay(500L)
             launchingApp = null
         }
     }
@@ -409,13 +464,18 @@ fun MinimalLauncherScreen(
             ?: WeatherRepository.loadCached(context)
         val forceRefresh = pendingForceWeatherRefresh
 
-        if (!forceRefresh &&
-            !lastFetchFailed &&
-            currentCached != null &&
-            !WeatherRepository.isStale(currentCached)
-        ) {
-            weatherState = WeatherUiState.Ready(currentCached, isRefreshing = false)
-            return@LaunchedEffect
+        if (!forceRefresh) {
+            if (!lastFetchFailed && currentCached != null && !WeatherRepository.isStale(currentCached)) {
+                weatherState = WeatherUiState.Ready(currentCached, isRefreshing = false)
+                return@LaunchedEffect
+            }
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (lastFetchFailed &&
+                lastFailedAtElapsedMs > 0L &&
+                nowElapsed - lastFailedAtElapsedMs < WeatherRepository.FAILURE_RETRY_COOLDOWN_MS
+            ) {
+                return@LaunchedEffect
+            }
         }
 
         weatherState = if (currentCached != null) {
@@ -431,9 +491,11 @@ fun MinimalLauncherScreen(
 
         if (fresh != null) {
             lastFetchFailed = false
+            lastFailedAtElapsedMs = 0L
             weatherState = WeatherUiState.Ready(fresh, isRefreshing = false)
         } else {
             lastFetchFailed = true
+            lastFailedAtElapsedMs = SystemClock.elapsedRealtime()
             weatherState = if (currentCached != null) {
                 WeatherUiState.Ready(currentCached, isRefreshing = false)
             } else {
@@ -457,12 +519,14 @@ fun MinimalLauncherScreen(
         isDefaultHome = isDefaultHome,
         onRequestDefaultHome = { requestDefaultHome(true) },
         snackbarHostState = snackbarHostState,
+        scrollState = scrollState,
         entranceTrigger = if (effectiveReducedMotion) 0 else entranceTrigger,
         launchingApp = launchingApp,
         shakeEvent = shakeEvent,
         weatherState = if (settings.showWeatherWidget) weatherState else null,
         formatTemperature = settings::formatTemperature,
         onClockClick = { bounds ->
+            if (!canLaunchNow()) return@MinimalLauncherContent
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
             val launched = AppLauncher.launchClock(context, buildClipRevealOptions(view, bounds))
             if (!launched) {
@@ -475,13 +539,16 @@ fun MinimalLauncherScreen(
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
             if (!WeatherRepository.hasLocationPermission(context) && !hasPromptedLocation) {
                 hasPromptedLocation = true
-                locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                runCatching {
+                    locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                }
                 return@MinimalLauncherContent
             }
             if (weatherState is WeatherUiState.Unavailable) {
                 requestForceWeatherRefresh()
                 return@MinimalLauncherContent
             }
+            if (!canLaunchNow()) return@MinimalLauncherContent
             val launched = onLaunchApp(LauncherApp.WEATHER, buildClipRevealOptions(view, bounds))
             if (!launched) {
                 requestForceWeatherRefresh()
@@ -520,6 +587,7 @@ fun MinimalLauncherScreen(
         },
         onAppClick = {},
         onAppClickWithBounds = { app, bounds ->
+            if (!canLaunchNow()) return@MinimalLauncherContent
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
             launchingApp = app
             val launched = onLaunchApp(app, buildClipRevealOptions(view, bounds))
@@ -559,6 +627,12 @@ fun MinimalLauncherScreen(
                     showSnackbar(
                         resources.getString(R.string.speed_dial_contact_unavailable, "Contacts")
                     )
+                } catch (_: SecurityException) {
+                    showSnackbar(
+                        resources.getString(R.string.speed_dial_contact_unavailable, "Contacts")
+                    )
+                } catch (_: IllegalStateException) {
+                    // Activity launcher not in a launchable state.
                 }
             },
             onAddManualContact = { name, phone ->
@@ -568,6 +642,11 @@ fun MinimalLauncherScreen(
             },
             onRemoveContact = { contact ->
                 val updated = SpeedDialRepository.removeContact(speedDialContacts, contact.id)
+                speedDialContacts = updated
+                SpeedDialRepository.save(context, updated)
+            },
+            onMoveContact = { contact, delta ->
+                val updated = SpeedDialRepository.moveContact(speedDialContacts, contact.id, delta)
                 speedDialContacts = updated
                 SpeedDialRepository.save(context, updated)
             }
@@ -593,13 +672,20 @@ fun MinimalLauncherScreen(
 
 private fun buildClipRevealOptions(view: View, bounds: Rect?): Bundle? {
     val rect = bounds ?: return null
-    return ActivityOptions.makeClipRevealAnimation(
-        view,
-        rect.left.roundToInt(),
-        rect.top.roundToInt(),
-        rect.width.roundToInt().coerceAtLeast(1),
-        rect.height.roundToInt().coerceAtLeast(1)
-    ).toBundle()
+    if (!view.isAttachedToWindow || view.width <= 0 || view.height <= 0) return null
+    if (!rect.left.isFinite() || !rect.top.isFinite() ||
+        !rect.width.isFinite() || !rect.height.isFinite() ||
+        rect.width <= 0f || rect.height <= 0f
+    ) {
+        return null
+    }
+    return runCatching {
+        val startX = rect.left.roundToInt().coerceIn(0, (view.width - 1).coerceAtLeast(0))
+        val startY = rect.top.roundToInt().coerceIn(0, (view.height - 1).coerceAtLeast(0))
+        val width = rect.width.roundToInt().coerceIn(1, view.width)
+        val height = rect.height.roundToInt().coerceIn(1, view.height)
+        ActivityOptions.makeClipRevealAnimation(view, startX, startY, width, height).toBundle()
+    }.getOrNull()
 }
 
 @Composable
@@ -620,6 +706,7 @@ fun MinimalLauncherContent(
     isDefaultHome: Boolean = true,
     onRequestDefaultHome: () -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    scrollState: ScrollState = rememberScrollState(),
     entranceTrigger: Int = 0,
     launchingApp: LauncherApp? = null,
     shakeEvent: Pair<LauncherApp, Int>? = null,
@@ -664,7 +751,7 @@ fun MinimalLauncherContent(
                 modifier = Modifier
                     .widthIn(max = 520.dp)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .heightIn(min = viewportHeight)
                     .padding(horizontal = 28.dp)
                     .padding(top = 8.dp, bottom = 16.dp)
@@ -679,7 +766,7 @@ fun MinimalLauncherContent(
                             Box(
                                 modifier = Modifier
                                     .heightIn(min = 40.dp)
-                                    .clickable(onClick = onRequestDefaultHome)
+                                    .clickable(role = Role.Button, onClick = onRequestDefaultHome)
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.CenterStart
                             ) {
@@ -695,7 +782,10 @@ fun MinimalLauncherContent(
                         }
 
                         if (onOpenCustomize != null) {
-                            CustomizeGearButton(onClick = onOpenCustomize)
+                            CustomizeGearButton(
+                                reducedMotion = reducedMotion,
+                                onClick = onOpenCustomize
+                            )
                         }
                     }
 
@@ -740,6 +830,7 @@ fun MinimalLauncherContent(
                     MainContactsWidget(
                         contacts = contacts,
                         maxDisplayed = maxWidgetContacts,
+                        reducedMotion = reducedMotion,
                         entranceTrigger = entranceTrigger,
                         onCallContact = onCallContact,
                         onMessageContact = onMessageContact,
@@ -753,9 +844,9 @@ fun MinimalLauncherContent(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     if (showDividers) {
-                        AnimatedHairlineDivider(
-                            index = 0,
-                            entranceTrigger = entranceTrigger
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outline
                         )
                     }
                     apps.forEachIndexed { index, app ->
@@ -769,6 +860,7 @@ fun MinimalLauncherContent(
                             iconStyle = iconStyle,
                             rowSpacing = rowSpacing,
                             showRowArrow = showRowArrows,
+                            reducedMotion = reducedMotion,
                             entranceTrigger = entranceTrigger,
                             isLaunching = isLaunchingThis,
                             isReceded = isOtherLaunching,
@@ -783,9 +875,9 @@ fun MinimalLauncherContent(
                             onLongClick = onAppLongClick?.let { handler -> { handler(app) } }
                         )
                         if (showDividers) {
-                            AnimatedHairlineDivider(
-                                index = index + 1,
-                                entranceTrigger = entranceTrigger
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outline
                             )
                         }
                     }
@@ -797,56 +889,41 @@ fun MinimalLauncherContent(
 
 @Composable
 private fun CustomizeGearButton(
+    reducedMotion: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "customizeGearScale"
-    )
-    val bgColor by animateColorAsState(
-        targetValue = if (isPressed) {
-            MaterialTheme.colorScheme.onBackground
+    val pressProgress by animateFloatAsState(
+        targetValue = if (isPressed) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 0)
         } else {
-            MaterialTheme.colorScheme.background
+            tween(durationMillis = 100, easing = FastOutSlowInEasing)
         },
-        animationSpec = tween(durationMillis = 120),
-        label = "customizeGearBg"
+        label = "customizeGearPress"
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (isPressed) {
-            MaterialTheme.colorScheme.onBackground
-        } else {
-            MaterialTheme.colorScheme.outline
-        },
-        animationSpec = tween(durationMillis = 120),
-        label = "customizeGearBorder"
-    )
-    val iconTint by animateColorAsState(
-        targetValue = if (isPressed) {
-            MaterialTheme.colorScheme.background
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        animationSpec = tween(durationMillis = 120),
-        label = "customizeGearTint"
-    )
+
+    val bgColor = MaterialTheme.colorScheme.background
+    val fgColor = MaterialTheme.colorScheme.onBackground
+    val outlineColor = MaterialTheme.colorScheme.outline
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val borderColor = lerp(outlineColor, fgColor, pressProgress)
+    val iconTint = lerp(mutedColor, bgColor, pressProgress)
 
     Box(
         modifier = modifier
             .size(36.dp)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = 1f - 0.08f * pressProgress
+                scaleX = s
+                scaleY = s
             }
-            .background(bgColor)
+            .drawBehind {
+                drawRect(color = lerp(bgColor, fgColor, pressProgress))
+            }
             .border(
                 width = 1.dp,
                 color = borderColor,
@@ -855,6 +932,7 @@ private fun CustomizeGearButton(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
+                role = Role.Button,
                 onClick = onClick
             )
             .padding(8.dp),
@@ -869,37 +947,6 @@ private fun CustomizeGearButton(
     }
 }
 
-@Composable
-private fun AnimatedHairlineDivider(
-    index: Int,
-    entranceTrigger: Int,
-    modifier: Modifier = Modifier
-) {
-    val sweep = remember { Animatable(if (entranceTrigger > 0) 0f else 1f) }
-
-    LaunchedEffect(entranceTrigger) {
-        if (entranceTrigger == 0) {
-            sweep.snapTo(1f)
-        } else {
-            sweep.snapTo(0f)
-            delay(index * 28L)
-            sweep.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 300, easing = ExpoOutEasing)
-            )
-        }
-    }
-
-    HorizontalDivider(
-        thickness = 1.dp,
-        color = MaterialTheme.colorScheme.outline,
-        modifier = modifier.graphicsLayer {
-            scaleX = sweep.value
-            transformOrigin = TransformOrigin(0f, 0.5f)
-        }
-    )
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LauncherAppRow(
@@ -908,6 +955,7 @@ private fun LauncherAppRow(
     iconStyle: IconStylePreference,
     rowSpacing: RowSpacingPreference,
     showRowArrow: Boolean,
+    reducedMotion: Boolean,
     entranceTrigger: Int,
     isLaunching: Boolean,
     isReceded: Boolean,
@@ -917,14 +965,16 @@ private fun LauncherAppRow(
     onLongClick: (() -> Unit)? = null
 ) {
     val density = LocalDensity.current
-    val slideOffsetPx = with(density) { 20.dp.toPx() }
+    val slideOffsetPx = with(density) { 6.dp.toPx() }
+    val labelShiftPx = with(density) { 6.dp.toPx() }
+    val arrowShiftPx = with(density) { 4.dp.toPx() }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val isHighlighted = isPressed || isLaunching
 
     var rowBounds by remember { mutableStateOf<Rect?>(null) }
 
-    val entrance = remember { Animatable(if (entranceTrigger > 0) 0f else 1f) }
+    val entrance = remember { Animatable(1f) }
     val shakeOffset = remember { Animatable(0f) }
 
     LaunchedEffect(entranceTrigger) {
@@ -932,92 +982,51 @@ private fun LauncherAppRow(
             entrance.snapTo(1f)
         } else {
             entrance.snapTo(0f)
-            delay(40L + index * 36L)
+            if (index > 0) {
+                delay((index * 10L).coerceAtMost(80L))
+            }
             entrance.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 340, easing = ExpoOutEasing)
+                animationSpec = tween(durationMillis = 150, easing = ExpoOutEasing)
             )
         }
     }
 
     LaunchedEffect(shakeTrigger) {
         if (shakeTrigger > 0) {
-            val offsets = listOf(-10f, 9f, -6f, 4f, -2f, 0f)
+            val offsets = listOf(-8f, 7f, -5f, 3f, -1.5f, 0f)
             for (target in offsets) {
                 shakeOffset.animateTo(
                     targetValue = target,
-                    animationSpec = tween(durationMillis = 42, easing = FastOutSlowInEasing)
+                    animationSpec = tween(durationMillis = 36, easing = FastOutSlowInEasing)
                 )
             }
         }
     }
 
-    val iconScale by animateFloatAsState(
-        targetValue = if (isHighlighted) 0.90f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "iconScale"
-    )
-    val labelOffsetX by animateDpAsState(
-        targetValue = if (isHighlighted) 8.dp else 0.dp,
-        animationSpec = spring(
-            dampingRatio = 0.72f,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "labelOffsetX"
-    )
-    val arrowOffsetX by animateDpAsState(
-        targetValue = if (isHighlighted) 4.dp else 0.dp,
-        animationSpec = spring(
-            dampingRatio = 0.68f,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "arrowOffsetX"
-    )
-    val arrowAlpha by animateFloatAsState(
-        targetValue = if (isHighlighted) 1f else 0.25f,
-        animationSpec = tween(durationMillis = 150),
-        label = "arrowAlpha"
-    )
-    val rowAlpha by animateFloatAsState(
-        targetValue = if (isReceded) 0.35f else 1f,
-        animationSpec = tween(durationMillis = 160),
-        label = "rowAlpha"
-    )
-    val rowScale by animateFloatAsState(
-        targetValue = if (isReceded) 0.985f else 1f,
-        animationSpec = tween(durationMillis = 160),
-        label = "rowScale"
-    )
-    val rowContainerColor by animateColorAsState(
-        targetValue = if (isHighlighted) {
-            MaterialTheme.colorScheme.surfaceVariant
+    val highlightProgress by animateFloatAsState(
+        targetValue = if (isHighlighted) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 0)
         } else {
-            Color.Transparent
+            tween(durationMillis = 110, easing = FastOutSlowInEasing)
         },
-        animationSpec = tween(durationMillis = 140),
-        label = "rowContainerColor"
+        label = "rowHighlight"
     )
-    val iconContainerColor by animateColorAsState(
-        targetValue = if (isHighlighted) {
-            MaterialTheme.colorScheme.onBackground
+    val recedeProgress by animateFloatAsState(
+        targetValue = if (isReceded) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 0)
         } else {
-            Color.Transparent
+            tween(durationMillis = 120, easing = FastOutSlowInEasing)
         },
-        animationSpec = tween(durationMillis = 140),
-        label = "iconContainerColor"
+        label = "rowRecede"
     )
-    val iconTintColor by animateColorAsState(
-        targetValue = if (isHighlighted) {
-            MaterialTheme.colorScheme.background
-        } else {
-            MaterialTheme.colorScheme.onBackground
-        },
-        animationSpec = tween(durationMillis = 140),
-        label = "iconTintColor"
-    )
+
+    val fgColor = MaterialTheme.colorScheme.onBackground
+    val bgColor = MaterialTheme.colorScheme.background
+    val highlightSurface = MaterialTheme.colorScheme.surfaceVariant
+    val iconTintColor = lerp(fgColor, bgColor, highlightProgress)
 
     Row(
         modifier = modifier
@@ -1027,18 +1036,24 @@ private fun LauncherAppRow(
             }
             .graphicsLayer {
                 val e = entrance.value
-                val combinedScale = (0.97f + 0.03f * e) * rowScale
-                alpha = e * rowAlpha
+                val rowAlpha = 1f - 0.60f * recedeProgress
+                val rowScale = 1f - 0.012f * recedeProgress
+                alpha = (0.88f + 0.12f * e) * rowAlpha
                 translationY = (1f - e) * slideOffsetPx
                 translationX = with(density) { shakeOffset.value.dp.toPx() }
-                scaleX = combinedScale
-                scaleY = combinedScale
+                scaleX = rowScale
+                scaleY = rowScale
             }
-            .background(rowContainerColor)
+            .drawBehind {
+                if (highlightProgress > 0.001f) {
+                    drawRect(color = highlightSurface.copy(alpha = highlightProgress))
+                }
+            }
             .heightIn(min = rowSpacing.minHeightDp.dp)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
+                role = Role.Button,
                 onClick = { onClick(rowBounds) },
                 onLongClick = onLongClick
             )
@@ -1052,13 +1067,18 @@ private fun LauncherAppRow(
                     modifier = Modifier
                         .size(40.dp)
                         .graphicsLayer {
-                            scaleX = iconScale
-                            scaleY = iconScale
+                            val s = 1f - 0.08f * highlightProgress
+                            scaleX = s
+                            scaleY = s
                         }
-                        .background(iconContainerColor)
+                        .drawBehind {
+                            if (highlightProgress > 0.001f) {
+                                drawRect(color = fgColor.copy(alpha = highlightProgress))
+                            }
+                        }
                         .border(
                             width = 1.dp,
-                            color = MaterialTheme.colorScheme.onBackground,
+                            color = fgColor,
                             shape = RoundedCornerShape(0.dp)
                         )
                         .padding(9.dp),
@@ -1077,12 +1097,13 @@ private fun LauncherAppRow(
                 Image(
                     painter = painterResource(id = app.iconRes),
                     contentDescription = null,
-                    colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onBackground),
+                    colorFilter = ColorFilter.tint(fgColor),
                     modifier = Modifier
                         .size(24.dp)
                         .graphicsLayer {
-                            scaleX = iconScale
-                            scaleY = iconScale
+                            val s = 1f - 0.08f * highlightProgress
+                            scaleX = s
+                            scaleY = s
                         }
                 )
             }
@@ -1093,23 +1114,23 @@ private fun LauncherAppRow(
         Text(
             text = stringResource(id = app.labelRes),
             style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onBackground,
+            color = fgColor,
             modifier = Modifier
                 .weight(1f)
                 .graphicsLayer {
-                    translationX = with(density) { labelOffsetX.toPx() }
+                    translationX = labelShiftPx * highlightProgress
                 }
         )
 
         if (showRowArrow) {
             MinimalArrowIndicator(
-                color = MaterialTheme.colorScheme.onBackground,
+                color = fgColor,
                 modifier = Modifier
                     .padding(end = 6.dp)
                     .size(16.dp)
                     .graphicsLayer {
-                        alpha = arrowAlpha
-                        translationX = with(density) { arrowOffsetX.toPx() }
+                        alpha = 0.25f + 0.75f * highlightProgress
+                        translationX = arrowShiftPx * highlightProgress
                     }
             )
         }

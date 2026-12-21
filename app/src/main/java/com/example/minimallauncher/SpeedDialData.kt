@@ -1,6 +1,5 @@
 package com.example.minimallauncher
 
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -30,22 +29,30 @@ object SpeedDialRepository {
     private const val PREFS_NAME = "minimal_launcher_speed_dial"
     private const val KEY_CONTACTS_JSON = "contacts_json"
     const val MAX_CONTACTS = 12
+    const val MAX_NAME_LENGTH = 60
+    const val MAX_PHONE_LENGTH = 32
+
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     fun load(context: Context): List<SpeedDialContact> {
-        val raw = context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_CONTACTS_JSON, null)
-            ?: return emptyList()
-        return deserialize(raw)
+        return runCatching {
+            val raw = context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_CONTACTS_JSON, null)
+                ?: return emptyList()
+            deserialize(raw)
+        }.getOrDefault(emptyList())
     }
 
     fun save(context: Context, contacts: List<SpeedDialContact>) {
         val trimmed = contacts.take(MAX_CONTACTS)
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit {
-                putString(KEY_CONTACTS_JSON, serialize(trimmed))
-            }
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit {
+                    putString(KEY_CONTACTS_JSON, serialize(trimmed))
+                }
+        }
     }
 
     fun addContact(
@@ -53,8 +60,8 @@ object SpeedDialRepository {
         name: String,
         phoneNumber: String
     ): List<SpeedDialContact> {
-        val cleanName = name.trim()
-        val cleanPhone = phoneNumber.trim()
+        val cleanName = sanitizeName(name)
+        val cleanPhone = sanitizePhone(phoneNumber)
         val normalized = normalizePhoneNumber(cleanPhone)
         if (cleanName.isEmpty() || normalized.isEmpty()) return existing
 
@@ -86,6 +93,27 @@ object SpeedDialRepository {
         id: String
     ): List<SpeedDialContact> = existing.filterNot { it.id == id }
 
+    fun moveContact(
+        existing: List<SpeedDialContact>,
+        id: String,
+        delta: Int
+    ): List<SpeedDialContact> {
+        val currentIndex = existing.indexOfFirst { it.id == id }
+        if (currentIndex < 0) return existing
+        val targetIndex = (currentIndex + delta).coerceIn(0, existing.lastIndex)
+        if (targetIndex == currentIndex) return existing
+        val updated = existing.toMutableList()
+        val item = updated.removeAt(currentIndex)
+        updated.add(targetIndex, item)
+        return updated
+    }
+
+    internal fun sanitizeName(raw: String): String =
+        raw.trim().replace(WHITESPACE_REGEX, " ").take(MAX_NAME_LENGTH)
+
+    internal fun sanitizePhone(raw: String): String =
+        raw.trim().replace(WHITESPACE_REGEX, " ").take(MAX_PHONE_LENGTH)
+
     internal fun normalizePhoneNumber(raw: String): String {
         val trimmed = raw.trim()
         val hasLeadingPlus = trimmed.startsWith("+")
@@ -110,16 +138,19 @@ object SpeedDialRepository {
             val array = JSONArray(json)
             buildList {
                 for (i in 0 until array.length()) {
+                    if (size >= MAX_CONTACTS) break
                     val obj = array.optJSONObject(i) ?: continue
                     val id = obj.optString("id").ifBlank { UUID.randomUUID().toString() }
-                    val name = obj.optString("name").trim()
-                    val phone = obj.optString("phone").trim()
-                    if (name.isNotEmpty() && phone.isNotEmpty()) {
+                    val name = sanitizeName(obj.optString("name"))
+                    val phone = sanitizePhone(obj.optString("phone"))
+                    if (name.isNotEmpty() && normalizePhoneNumber(phone).isNotEmpty()) {
                         add(SpeedDialContact(id = id, name = name, phoneNumber = phone))
                     }
                 }
             }
         } catch (_: JSONException) {
+            emptyList()
+        } catch (_: RuntimeException) {
             emptyList()
         }
     }
@@ -129,20 +160,20 @@ object SpeedDialRepository {
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER
         )
-        return try {
+        return runCatching {
             context.contentResolver.query(contactPhoneUri, projection, null, null, null)?.use { cursor ->
-                if (!cursor.moveToFirst()) return null
+                if (!cursor.moveToFirst()) return@use null
                 val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                 val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty().trim() else ""
-                val number = if (numIdx >= 0) cursor.getString(numIdx).orEmpty().trim() else ""
-                if (number.isEmpty()) null else name.ifBlank { number } to number
+                val name = if (nameIdx >= 0) sanitizeName(cursor.getString(nameIdx).orEmpty()) else ""
+                val number = if (numIdx >= 0) sanitizePhone(cursor.getString(numIdx).orEmpty()) else ""
+                if (normalizePhoneNumber(number).isEmpty()) {
+                    null
+                } else {
+                    name.ifBlank { number } to number
+                }
             }
-        } catch (_: SecurityException) {
-            null
-        } catch (_: IllegalArgumentException) {
-            null
-        }
+        }.getOrNull()
     }
 }
 
@@ -153,13 +184,13 @@ object SpeedDialLauncher {
         phoneNumber: String,
         launchOptions: Bundle? = null
     ): Boolean {
-        val target = SpeedDialRepository.normalizePhoneNumber(phoneNumber).ifBlank { phoneNumber.trim() }
+        val target = SpeedDialRepository.normalizePhoneNumber(phoneNumber)
         if (target.isEmpty()) return false
         val candidates = listOf(
             Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", target, null)),
             Intent(Intent.ACTION_VIEW, Uri.fromParts("sms", target, null))
         )
-        return launchFirst(context, candidates, launchOptions)
+        return AppLauncher.launchCandidates(context, candidates, launchOptions)
     }
 
     fun openDialer(
@@ -167,30 +198,11 @@ object SpeedDialLauncher {
         phoneNumber: String,
         launchOptions: Bundle? = null
     ): Boolean {
-        val target = SpeedDialRepository.normalizePhoneNumber(phoneNumber).ifBlank { phoneNumber.trim() }
+        val target = SpeedDialRepository.normalizePhoneNumber(phoneNumber)
         if (target.isEmpty()) return false
         val candidates = listOf(
             Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", target, null))
         )
-        return launchFirst(context, candidates, launchOptions)
-    }
-
-    private fun launchFirst(
-        context: Context,
-        intents: List<Intent>,
-        launchOptions: Bundle?
-    ): Boolean {
-        for (intent in intents) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            try {
-                context.startActivity(intent, launchOptions)
-                return true
-            } catch (_: ActivityNotFoundException) {
-                // Try next candidate.
-            } catch (_: SecurityException) {
-                // Try next candidate.
-            }
-        }
-        return false
+        return AppLauncher.launchCandidates(context, candidates, launchOptions)
     }
 }

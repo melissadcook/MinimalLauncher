@@ -64,9 +64,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -74,7 +77,8 @@ internal val ExpoOutEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
 
 internal data class SystemClockState(
     val timeMillis: Long,
-    val is24HourFormat: Boolean
+    val is24HourFormat: Boolean,
+    val timeZoneId: String
 )
 
 internal data class ClockDisplay(
@@ -82,6 +86,13 @@ internal data class ClockDisplay(
     val amPmText: String?,
     val dateText: String
 )
+
+private object ClockFormatterCache {
+    private val cache = ConcurrentHashMap<Pair<String, Locale>, DateTimeFormatter>()
+
+    fun formatter(pattern: String, locale: Locale): DateTimeFormatter =
+        cache.getOrPut(pattern to locale) { DateTimeFormatter.ofPattern(pattern, locale) }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -98,9 +109,9 @@ internal fun ClockHeader(
     onLongClick: (() -> Unit)? = null
 ) {
     val density = LocalDensity.current
-    val slideOffsetPx = with(density) { 14.dp.toPx() }
-    val entranceProgress = remember { Animatable(if (entranceTrigger > 0) 0f else 1f) }
-    val accentSweep = remember { Animatable(if (entranceTrigger > 0) 0f else 1f) }
+    val slideOffsetPx = with(density) { 6.dp.toPx() }
+    val entranceProgress = remember { Animatable(1f) }
+    val accentSweep = remember { Animatable(1f) }
     var headerBounds by remember { mutableStateOf<Rect?>(null) }
 
     LaunchedEffect(entranceTrigger) {
@@ -109,18 +120,17 @@ internal fun ClockHeader(
             accentSweep.snapTo(1f)
         } else {
             entranceProgress.snapTo(0f)
-            accentSweep.snapTo(0f)
+            accentSweep.snapTo(0.2f)
             launch {
                 entranceProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 320, easing = ExpoOutEasing)
+                    animationSpec = tween(durationMillis = 160, easing = ExpoOutEasing)
                 )
             }
             launch {
-                delay(90L)
                 accentSweep.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 380, easing = ExpoOutEasing)
+                    animationSpec = tween(durationMillis = 220, easing = ExpoOutEasing)
                 )
             }
         }
@@ -129,8 +139,9 @@ internal fun ClockHeader(
     val baseModifier = modifier
         .onGloballyPositioned { coords -> headerBounds = coords.boundsInRoot() }
         .graphicsLayer {
-            alpha = entranceProgress.value
-            translationY = (1f - entranceProgress.value) * slideOffsetPx
+            val p = entranceProgress.value
+            alpha = 0.85f + 0.15f * p
+            translationY = (1f - p) * slideOffsetPx
         }
     val headerModifier = if (onClick != null || onLongClick != null) {
         baseModifier.combinedClickable(
@@ -152,6 +163,7 @@ internal fun ClockHeader(
             RollingClockText(
                 timeText = timeText,
                 clockSize = clockSize,
+                hasAmPm = !amPmText.isNullOrBlank(),
                 animateColon = animateColon,
                 reducedMotion = reducedMotion
             )
@@ -160,6 +172,8 @@ internal fun ClockHeader(
                     text = amPmText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
             }
@@ -169,7 +183,9 @@ internal fun ClockHeader(
             Text(
                 text = dateText,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
             )
         }
         Spacer(modifier = Modifier.height(10.dp))
@@ -190,13 +206,19 @@ internal fun ClockHeader(
 private fun RollingClockText(
     timeText: String,
     clockSize: ClockSizePreference,
+    hasAmPm: Boolean,
     animateColon: Boolean,
     reducedMotion: Boolean,
     modifier: Modifier = Modifier
 ) {
     val baseDisplayStyle = MaterialTheme.typography.displayMedium
     val hasSeconds = timeText.count { it == ':' } >= 2
-    val effectiveScale = clockSize.scale * if (hasSeconds) 0.78f else 1f
+    val widthFactor = when {
+        hasSeconds && hasAmPm -> 0.72f
+        hasSeconds -> 0.76f
+        else -> 1f
+    }
+    val effectiveScale = clockSize.scale * widthFactor
     val clockStyle = baseDisplayStyle.copy(
         fontSize = (baseDisplayStyle.fontSize.value * effectiveScale).sp,
         lineHeight = (baseDisplayStyle.lineHeight.value * effectiveScale).sp
@@ -232,13 +254,17 @@ private fun RollingClockText(
                         text = ":",
                         style = clockStyle,
                         color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.graphicsLayer { alpha = colonAlpha }
                     )
                 } else if (reducedMotion) {
                     Text(
                         text = ch.toString(),
                         style = clockStyle,
-                        color = MaterialTheme.colorScheme.onBackground
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 } else {
                     AnimatedContent(
@@ -246,14 +272,14 @@ private fun RollingClockText(
                         transitionSpec = {
                             (slideInVertically(
                                 animationSpec = spring(
-                                    dampingRatio = 0.78f,
-                                    stiffness = Spring.StiffnessMediumLow
+                                    dampingRatio = 0.82f,
+                                    stiffness = Spring.StiffnessMedium
                                 )
-                            ) { fullHeight -> fullHeight / 2 } + fadeIn(tween(200)))
+                            ) { fullHeight -> fullHeight / 2 } + fadeIn(tween(150)))
                                 .togetherWith(
                                     slideOutVertically(
-                                        animationSpec = tween(180, easing = FastOutSlowInEasing)
-                                    ) { fullHeight -> -fullHeight / 2 } + fadeOut(tween(140))
+                                        animationSpec = tween(140, easing = FastOutSlowInEasing)
+                                    ) { fullHeight -> -fullHeight / 2 } + fadeOut(tween(110))
                                 )
                                 .using(SizeTransform(clip = true))
                         },
@@ -262,7 +288,9 @@ private fun RollingClockText(
                         Text(
                             text = digit.toString(),
                             style = clockStyle,
-                            color = MaterialTheme.colorScheme.onBackground
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -279,7 +307,8 @@ internal fun rememberSystemClockState(showSeconds: Boolean): SystemClockState {
         mutableStateOf(
             SystemClockState(
                 timeMillis = System.currentTimeMillis(),
-                is24HourFormat = DateFormat.is24HourFormat(context)
+                is24HourFormat = runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false),
+                timeZoneId = TimeZone.getDefault().id
             )
         )
     }
@@ -289,10 +318,11 @@ internal fun rememberSystemClockState(showSeconds: Boolean): SystemClockState {
             clockState = SystemClockState(
                 timeMillis = System.currentTimeMillis(),
                 is24HourFormat = if (includeFormatCheck) {
-                    DateFormat.is24HourFormat(context)
+                    runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(clockState.is24HourFormat)
                 } else {
                     clockState.is24HourFormat
-                }
+                },
+                timeZoneId = TimeZone.getDefault().id
             )
         }
 
@@ -309,12 +339,15 @@ internal fun rememberSystemClockState(showSeconds: Boolean): SystemClockState {
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
         }
-        ContextCompat.registerReceiver(
-            context,
-            receiver,
-            filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
+        val receiverRegistered = runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            true
+        }.getOrDefault(false)
 
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -325,10 +358,8 @@ internal fun rememberSystemClockState(showSeconds: Boolean): SystemClockState {
 
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
-            try {
-                context.unregisterReceiver(receiver)
-            } catch (_: IllegalArgumentException) {
-                // Receiver already unregistered.
+            if (receiverRegistered) {
+                runCatching { context.unregisterReceiver(receiver) }
             }
         }
     }
@@ -355,24 +386,25 @@ internal fun formatClockDisplay(
     showSeconds: Boolean,
     showAmPm: Boolean,
     dateStyle: DateStylePreference,
-    locale: Locale = Locale.getDefault()
+    locale: Locale = Locale.getDefault(),
+    zoneId: ZoneId = ZoneId.systemDefault()
 ): ClockDisplay {
-    val date = Date(timeMillis)
+    val zoned = Instant.ofEpochMilli(timeMillis).atZone(zoneId)
     val timePattern = when {
         use24Hour && showSeconds -> "HH:mm:ss"
         use24Hour -> "HH:mm"
         showSeconds -> "h:mm:ss"
         else -> "h:mm"
     }
-    val timeText = SimpleDateFormat(timePattern, locale).format(date)
+    val timeText = ClockFormatterCache.formatter(timePattern, locale).format(zoned)
     val amPmText = if (!use24Hour && showAmPm) {
-        SimpleDateFormat("a", locale).format(date).uppercase(locale)
+        ClockFormatterCache.formatter("a", locale).format(zoned).uppercase(locale)
     } else {
         null
     }
     val dateText = when (dateStyle) {
-        DateStylePreference.SHORT -> SimpleDateFormat("EEE, MMM d", locale).format(date)
-        DateStylePreference.NUMERIC -> SimpleDateFormat("yyyy-MM-dd", locale).format(date)
+        DateStylePreference.SHORT -> ClockFormatterCache.formatter("EEE, MMM d", locale).format(zoned)
+        DateStylePreference.NUMERIC -> ClockFormatterCache.formatter("yyyy-MM-dd", locale).format(zoned)
         DateStylePreference.HIDDEN -> ""
     }
     return ClockDisplay(

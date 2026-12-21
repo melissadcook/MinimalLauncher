@@ -10,7 +10,7 @@
     <string name="app_calendar">Calendar</string>
     <string name="app_weather">Weather</string>
     <string name="app_clock">Clock</string>
-    <string name="app_not_available">%1$s is not installed</string>
+    <string name="app_not_available">%1$s is unavailable</string>
     <string name="set_default_home">Set as default home</string>
     <string name="weather_loading">Loading…</string>
     <string name="weather_unavailable">Tap to retry</string>
@@ -27,6 +27,7 @@
     <string name="speed_dial_name_label">Name</string>
     <string name="speed_dial_phone_label">Phone Number</string>
     <string name="speed_dial_contact_unavailable">Unable to open %1$s</string>
+    <string name="speed_dial_max_reached">Favorites limit reached (%1$d)</string>
     <string name="setting_theme">Theme</string>
     <string name="setting_font">Font</string>
     <string name="setting_text_size">Text Size</string>
@@ -85,5 +86,7 @@
     <string name="action_save">Save Contact</string>
     <string name="action_remove">Remove</string>
     <string name="action_manage">Manage</string>
+    <string name="action_cancel">Cancel</string>
     <string name="action_reset_defaults">Reset to defaults</string>
+    <string name="action_confirm_reset">Tap again to reset</string>
 </resources>

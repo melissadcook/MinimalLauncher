@@ -13,24 +13,36 @@ import android.provider.Settings
 object DefaultHomeManager {
 
     fun isDefaultHome(context: Context): Boolean {
-        val roleManager = context.getSystemService(RoleManager::class.java)
-        if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_HOME)) {
-            return roleManager.isRoleHeld(RoleManager.ROLE_HOME)
-        }
-        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        val resolved = context.packageManager.resolveActivity(
-            homeIntent,
-            PackageManager.MATCH_DEFAULT_ONLY
-        )
-        return resolved?.activityInfo?.packageName == context.packageName
+        val roleHeld = runCatching {
+            val roleManager = context.getSystemService(RoleManager::class.java)
+            if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_HOME)) {
+                roleManager.isRoleHeld(RoleManager.ROLE_HOME)
+            } else {
+                null
+            }
+        }.getOrNull()
+        if (roleHeld != null) return roleHeld
+
+        return runCatching {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val resolved = context.packageManager.resolveActivity(
+                homeIntent,
+                PackageManager.MATCH_DEFAULT_ONLY
+            )
+            resolved?.activityInfo?.packageName == context.packageName
+        }.getOrDefault(false)
     }
 
     fun createRequestDefaultHomeIntent(context: Context): Intent {
-        val roleManager = context.getSystemService(RoleManager::class.java)
-        if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_HOME)) {
-            return roleManager.createRequestRoleIntent(RoleManager.ROLE_HOME)
-        }
-        return createHomeSettingsIntent()
+        val roleIntent = runCatching {
+            val roleManager = context.getSystemService(RoleManager::class.java)
+            if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_HOME)) {
+                roleManager.createRequestRoleIntent(RoleManager.ROLE_HOME)
+            } else {
+                null
+            }
+        }.getOrNull()
+        return roleIntent ?: createHomeSettingsIntent()
     }
 
     fun createHomeSettingsIntent(): Intent = Intent(Settings.ACTION_HOME_SETTINGS)

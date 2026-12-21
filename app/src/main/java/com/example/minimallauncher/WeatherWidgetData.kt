@@ -6,28 +6,34 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.CancellationSignal
 import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URISyntaxException
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
-import kotlin.coroutines.resume
 
 enum class WeatherConditionType(@param:DrawableRes val iconRes: Int) {
     CLEAR(R.drawable.ic_weather_clear),
@@ -90,7 +96,7 @@ object EnvironmentCanadaWeatherParser {
                     tempObj.has("value") -> tempObj.optDouble("value", Double.NaN)
                     else -> tempObj.optDouble("en", Double.NaN)
                 }
-                if (rawTemp.isNaN()) continue
+                if (rawTemp.isNaN() || !rawTemp.isFinite()) continue
 
                 val coords = feature.optJSONObject("geometry")?.optJSONArray("coordinates")
                 val distSq = distanceSquared(coords, targetLat, targetLon)
@@ -115,6 +121,8 @@ object EnvironmentCanadaWeatherParser {
             bestSnapshot
         } catch (_: JSONException) {
             null
+        } catch (_: RuntimeException) {
+            null
         }
     }
 
@@ -127,7 +135,7 @@ object EnvironmentCanadaWeatherParser {
             val root = JSONObject(json)
             val current = root.optJSONObject("current") ?: return null
             val temp = current.optDouble("temperature_2m", Double.NaN)
-            if (temp.isNaN()) return null
+            if (temp.isNaN() || !temp.isFinite()) return null
             val wmoCode = current.optInt("weather_code", 0)
             val (condition, type) = mapWmoCode(wmoCode)
             WeatherSnapshot(
@@ -138,6 +146,8 @@ object EnvironmentCanadaWeatherParser {
                 fetchedAtMillis = nowMillis
             )
         } catch (_: JSONException) {
+            null
+        } catch (_: RuntimeException) {
             null
         }
     }
@@ -191,7 +201,7 @@ object EnvironmentCanadaWeatherParser {
         if (coords == null || coords.length() < 2) return 1e6
         val lon = coords.optDouble(0, Double.NaN)
         val lat = coords.optDouble(1, Double.NaN)
-        if (lat.isNaN() || lon.isNaN()) return 1e6
+        if (lat.isNaN() || lon.isNaN() || !lat.isFinite() || !lon.isFinite()) return 1e6
         return coordinateDistanceSquared(lat, lon, targetLat, targetLon)
     }
 }
@@ -210,30 +220,46 @@ object WeatherRepository {
     private const val KEY_FETCHED_AT = "fetched_at"
 
     internal const val STALE_MS = 5L * 60L * 1000L
+    internal const val FAILURE_RETRY_COOLDOWN_MS = 30L * 1000L
     private const val LOCATION_MAX_AGE_MS = 10L * 60L * 1000L
-    private const val CONNECT_TIMEOUT_MS = 7000
-    private const val READ_TIMEOUT_MS = 7000
+    private const val CONNECT_TIMEOUT_MS = 6000
+    private const val READ_TIMEOUT_MS = 6000
+    private const val MAX_RESPONSE_BYTES = 512 * 1024
 
     fun hasLocationPermission(context: Context): Boolean {
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
+        return runCatching {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+    }
+
+    fun hasActiveInternet(context: Context): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.getOrDefault(true)
     }
 
     fun loadCached(context: Context): WeatherSnapshot? {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (!prefs.contains(KEY_TEMP_C)) return null
-        val typeName = prefs.getString(KEY_TYPE, null) ?: return null
-        val conditionType = WeatherConditionType.entries.firstOrNull { it.name == typeName }
-            ?: WeatherConditionType.PARTLY_CLOUDY
-        return WeatherSnapshot(
-            temperatureC = prefs.getInt(KEY_TEMP_C, 0),
-            condition = prefs.getString(KEY_CONDITION, "").orEmpty(),
-            locationName = prefs.getString(KEY_LOCATION, "").orEmpty(),
-            conditionType = conditionType,
-            fetchedAtMillis = prefs.getLong(KEY_FETCHED_AT, 0L)
-        )
+        return runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (!prefs.contains(KEY_TEMP_C)) return null
+            val typeName = prefs.getString(KEY_TYPE, null) ?: return null
+            val conditionType = WeatherConditionType.entries.firstOrNull { it.name == typeName }
+                ?: WeatherConditionType.PARTLY_CLOUDY
+            WeatherSnapshot(
+                temperatureC = prefs.getInt(KEY_TEMP_C, 0),
+                condition = prefs.getString(KEY_CONDITION, "").orEmpty(),
+                locationName = prefs.getString(KEY_LOCATION, "").orEmpty(),
+                conditionType = conditionType,
+                fetchedAtMillis = prefs.getLong(KEY_FETCHED_AT, 0L)
+            )
+        }.getOrNull()
     }
 
     fun isStale(snapshot: WeatherSnapshot?, nowMillis: Long = System.currentTimeMillis()): Boolean {
@@ -242,21 +268,34 @@ object WeatherRepository {
     }
 
     private fun saveCached(context: Context, snapshot: WeatherSnapshot) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit {
-            putInt(KEY_TEMP_C, snapshot.temperatureC)
-            putString(KEY_CONDITION, snapshot.condition)
-            putString(KEY_LOCATION, snapshot.locationName)
-            putString(KEY_TYPE, snapshot.conditionType.name)
-            putLong(KEY_FETCHED_AT, snapshot.fetchedAtMillis)
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit {
+                putInt(KEY_TEMP_C, snapshot.temperatureC)
+                putString(KEY_CONDITION, snapshot.condition)
+                putString(KEY_LOCATION, snapshot.locationName)
+                putString(KEY_TYPE, snapshot.conditionType.name)
+                putLong(KEY_FETCHED_AT, snapshot.fetchedAtMillis)
+            }
         }
     }
 
     suspend fun fetchLiveWeather(context: Context): WeatherSnapshot? {
         val appContext = context.applicationContext
+        if (!hasActiveInternet(appContext)) {
+            return null
+        }
+
         val snapshot = withContext(Dispatchers.IO) {
             val coords = resolveCoordinates(appContext)
-            fetchFromEnvironmentCanada(coords) ?: fetchFromOpenMeteoGem(coords)
+            coroutineContext.ensureActive()
+            val eccc = fetchFromEnvironmentCanada(coords)
+            if (eccc != null) {
+                eccc
+            } else {
+                coroutineContext.ensureActive()
+                fetchFromOpenMeteoGem(coords)
+            }
         }
         if (snapshot != null) {
             withContext(Dispatchers.IO) {
@@ -266,9 +305,10 @@ object WeatherRepository {
         return snapshot
     }
 
-    private fun fetchFromEnvironmentCanada(coords: WeatherCoordinates): WeatherSnapshot? {
+    private suspend fun fetchFromEnvironmentCanada(coords: WeatherCoordinates): WeatherSnapshot? {
         val deltas = doubleArrayOf(0.6, 1.8)
         for (delta in deltas) {
+            coroutineContext.ensureActive()
             val minLon = (coords.longitude - delta).coerceIn(-180.0, 180.0)
             val minLat = (coords.latitude - delta).coerceIn(-90.0, 90.0)
             val maxLon = (coords.longitude + delta).coerceIn(-180.0, 180.0)
@@ -308,9 +348,11 @@ object WeatherRepository {
     private fun httpGet(urlString: String): String? {
         var connection: HttpURLConnection? = null
         return try {
-            connection = (URI(urlString).toURL().openConnection() as HttpURLConnection).apply {
+            val url = URI(urlString).toURL()
+            connection = (url.openConnection() as? HttpURLConnection ?: return null).apply {
                 requestMethod = "GET"
                 useCaches = false
+                instanceFollowRedirects = true
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 setRequestProperty("Accept", "application/json")
@@ -318,12 +360,26 @@ object WeatherRepository {
                 setRequestProperty("User-Agent", "MinimalLauncher/1.0 (Android)")
             }
             if (connection.responseCode !in 200..299) return null
-            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            if (connection.contentLength > MAX_RESPONSE_BYTES) return null
+
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(8192)
+                val out = ByteArrayOutputStream()
+                var total = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_RESPONSE_BYTES) return null
+                    out.write(buffer, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
         } catch (_: IOException) {
             null
-        } catch (_: IllegalArgumentException) {
+        } catch (_: URISyntaxException) {
             null
-        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
             null
         } finally {
             connection?.disconnect()
@@ -337,8 +393,9 @@ object WeatherRepository {
             return fallback
         }
 
-        val locationManager = context.getSystemService(LocationManager::class.java)
-            ?: return fallback
+        val locationManager = runCatching {
+            context.getSystemService(LocationManager::class.java)
+        }.getOrNull() ?: return fallback
 
         val bestLastKnown = findBestLastKnownLocation(locationManager)
         if (bestLastKnown != null &&
@@ -370,13 +427,9 @@ object WeatherRepository {
     }
 
     private fun isProviderEnabledSafe(locationManager: LocationManager, provider: String): Boolean {
-        return try {
+        return runCatching {
             locationManager.isProviderEnabled(provider)
-        } catch (_: SecurityException) {
-            false
-        } catch (_: IllegalArgumentException) {
-            false
-        }
+        }.getOrDefault(false)
     }
 
     @SuppressLint("MissingPermission")
@@ -392,18 +445,18 @@ object WeatherRepository {
 
         var best: Location? = null
         for (provider in providers) {
-            val loc = try {
+            val loc = runCatching {
                 if (isProviderEnabledSafe(locationManager, provider)) {
                     locationManager.getLastKnownLocation(provider)
                 } else {
                     null
                 }
-            } catch (_: SecurityException) {
-                null
-            } catch (_: IllegalArgumentException) {
-                null
-            }
-            if (loc != null && (best == null || loc.time > best.time)) {
+            }.getOrNull()
+            if (loc != null &&
+                loc.latitude.isFinite() &&
+                loc.longitude.isFinite() &&
+                (best == null || loc.time > best.time)
+            ) {
                 best = loc
             }
         }
@@ -430,7 +483,7 @@ object WeatherRepository {
         return withTimeoutOrNull(4500L) {
             suspendCancellableCoroutine { cont ->
                 val signal = CancellationSignal()
-                cont.invokeOnCancellation { signal.cancel() }
+                cont.invokeOnCancellation { runCatching { signal.cancel() } }
                 try {
                     locationManager.getCurrentLocation(
                         provider,
@@ -443,7 +496,7 @@ object WeatherRepository {
                     }
                 } catch (_: SecurityException) {
                     if (cont.isActive) cont.resume(null)
-                } catch (_: IllegalArgumentException) {
+                } catch (_: RuntimeException) {
                     if (cont.isActive) cont.resume(null)
                 }
             }

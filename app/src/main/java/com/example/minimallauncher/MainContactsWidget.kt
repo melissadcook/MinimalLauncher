@@ -1,13 +1,10 @@
 package com.example.minimallauncher
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,20 +30,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 
 @Composable
 internal fun MainContactsWidget(
     contacts: List<SpeedDialContact>,
     maxDisplayed: Int,
+    reducedMotion: Boolean,
     entranceTrigger: Int,
     onCallContact: (SpeedDialContact) -> Unit,
     onMessageContact: (SpeedDialContact) -> Unit,
@@ -54,18 +54,17 @@ internal fun MainContactsWidget(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
-    val slideOffsetPx = with(density) { 12.dp.toPx() }
-    val entranceProgress = remember { Animatable(if (entranceTrigger > 0) 0f else 1f) }
+    val slideOffsetPx = with(density) { 6.dp.toPx() }
+    val entranceProgress = remember { Animatable(1f) }
 
     LaunchedEffect(entranceTrigger) {
         if (entranceTrigger == 0) {
             entranceProgress.snapTo(1f)
         } else {
             entranceProgress.snapTo(0f)
-            delay(65L)
             entranceProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 320, easing = ExpoOutEasing)
+                animationSpec = tween(durationMillis = 160, easing = ExpoOutEasing)
             )
         }
     }
@@ -76,8 +75,9 @@ internal fun MainContactsWidget(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                alpha = entranceProgress.value
-                translationY = (1f - entranceProgress.value) * slideOffsetPx
+                val p = entranceProgress.value
+                alpha = 0.88f + 0.12f * p
+                translationY = (1f - p) * slideOffsetPx
             }
             .border(
                 width = 1.dp,
@@ -108,7 +108,7 @@ internal fun MainContactsWidget(
                 textDecoration = TextDecoration.Underline,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
-                    .clickable(onClick = onManageContacts)
+                    .clickable(role = Role.Button, onClick = onManageContacts)
                     .padding(horizontal = 4.dp, vertical = 2.dp)
             )
         }
@@ -118,7 +118,7 @@ internal fun MainContactsWidget(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onManageContacts)
+                    .clickable(role = Role.Button, onClick = onManageContacts)
                     .padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -158,12 +158,14 @@ internal fun MainContactsWidget(
                     ContactWidgetActionButton(
                         iconRes = R.drawable.ic_boring_phone,
                         contentDescription = stringResource(id = R.string.content_desc_call, contact.name),
+                        reducedMotion = reducedMotion,
                         onClick = { onCallContact(contact) }
                     )
 
                     ContactWidgetActionButton(
                         iconRes = R.drawable.ic_boring_messages,
                         contentDescription = stringResource(id = R.string.content_desc_message, contact.name),
+                        reducedMotion = reducedMotion,
                         onClick = { onMessageContact(contact) }
                     )
                 }
@@ -176,55 +178,47 @@ internal fun MainContactsWidget(
 private fun ContactWidgetActionButton(
     iconRes: Int,
     contentDescription: String,
+    reducedMotion: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.88f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "contactActionScale"
-    )
-    val bgColor by animateColorAsState(
-        targetValue = if (isPressed) {
-            MaterialTheme.colorScheme.onBackground
+    val pressProgress by animateFloatAsState(
+        targetValue = if (isPressed) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 0)
         } else {
-            MaterialTheme.colorScheme.background
+            tween(durationMillis = 100, easing = FastOutSlowInEasing)
         },
-        animationSpec = tween(durationMillis = 120),
-        label = "contactActionBg"
+        label = "contactActionPress"
     )
-    val iconTint by animateColorAsState(
-        targetValue = if (isPressed) {
-            MaterialTheme.colorScheme.background
-        } else {
-            MaterialTheme.colorScheme.onBackground
-        },
-        animationSpec = tween(durationMillis = 120),
-        label = "contactActionTint"
-    )
+
+    val bgColor = MaterialTheme.colorScheme.background
+    val fgColor = MaterialTheme.colorScheme.onBackground
+    val iconTint = lerp(fgColor, bgColor, pressProgress)
 
     Box(
         modifier = modifier
             .size(40.dp)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = 1f - 0.10f * pressProgress
+                scaleX = s
+                scaleY = s
             }
-            .background(bgColor)
+            .drawBehind {
+                drawRect(color = lerp(bgColor, fgColor, pressProgress))
+            }
             .border(
                 width = 1.dp,
-                color = MaterialTheme.colorScheme.onBackground,
+                color = fgColor,
                 shape = RoundedCornerShape(0.dp)
             )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
+                role = Role.Button,
                 onClick = onClick
             )
             .padding(9.dp),

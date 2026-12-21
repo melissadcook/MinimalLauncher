@@ -1,6 +1,7 @@
 package com.example.minimallauncher
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.core.content.edit
@@ -148,79 +149,90 @@ object LauncherSettingsRepository {
     private const val KEY_HIDDEN_APPS = "hidden_apps"
 
     fun load(context: Context): LauncherSettings {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val theme = enumByName(prefs.getString(KEY_THEME, null), ThemePreference.SYSTEM)
-        val font = enumByName(prefs.getString(KEY_FONT, null), FontPreference.OPENDYSLEXIC)
-        val textSize = enumByName(prefs.getString(KEY_TEXT_SIZE, null), TextSizePreference.NORMAL)
-        val tempUnit = enumByName(prefs.getString(KEY_TEMP_UNIT, null), TempUnit.CELSIUS)
-        val clockFormat = enumByName(prefs.getString(KEY_CLOCK_FORMAT, null), ClockFormatPreference.SYSTEM)
-        val clockSize = enumByName(prefs.getString(KEY_CLOCK_SIZE, null), ClockSizePreference.NORMAL)
-        val dateStyle = enumByName(prefs.getString(KEY_DATE_STYLE, null), DateStylePreference.SHORT)
-        val iconStyle = enumByName(prefs.getString(KEY_ICON_STYLE, null), IconStylePreference.BOXED)
-        val rowSpacing = enumByName(prefs.getString(KEY_ROW_SPACING, null), RowSpacingPreference.NORMAL)
-        val maxWidgetContacts = prefs.getInt(KEY_MAX_WIDGET_CONTACTS, 3).coerceIn(1, 5)
+        return runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val theme = enumByName(prefs.safeString(KEY_THEME), ThemePreference.SYSTEM)
+            val font = enumByName(prefs.safeString(KEY_FONT), FontPreference.OPENDYSLEXIC)
+            val textSize = enumByName(prefs.safeString(KEY_TEXT_SIZE), TextSizePreference.NORMAL)
+            val tempUnit = enumByName(prefs.safeString(KEY_TEMP_UNIT), TempUnit.CELSIUS)
+            val clockFormat = enumByName(prefs.safeString(KEY_CLOCK_FORMAT), ClockFormatPreference.SYSTEM)
+            val clockSize = enumByName(prefs.safeString(KEY_CLOCK_SIZE), ClockSizePreference.NORMAL)
+            val dateStyle = enumByName(prefs.safeString(KEY_DATE_STYLE), DateStylePreference.SHORT)
+            val iconStyle = enumByName(prefs.safeString(KEY_ICON_STYLE), IconStylePreference.BOXED)
+            val rowSpacing = enumByName(prefs.safeString(KEY_ROW_SPACING), RowSpacingPreference.NORMAL)
+            val maxWidgetContacts = prefs.safeInt(KEY_MAX_WIDGET_CONTACTS, 3).coerceIn(1, 5)
 
-        return LauncherSettings(
-            theme = theme,
-            font = font,
-            textSize = textSize,
-            tempUnit = tempUnit,
-            clockFormat = clockFormat,
-            showClockSeconds = prefs.getBoolean(KEY_SHOW_SECONDS, false),
-            showAmPm = prefs.getBoolean(KEY_SHOW_AM_PM, false),
-            clockSize = clockSize,
-            dateStyle = dateStyle,
-            iconStyle = iconStyle,
-            rowSpacing = rowSpacing,
-            showDividers = prefs.getBoolean(KEY_SHOW_DIVIDERS, true),
-            showRowArrows = prefs.getBoolean(KEY_SHOW_ROW_ARROWS, true),
-            showWeatherWidget = prefs.getBoolean(KEY_SHOW_WEATHER, true),
-            showContactsWidget = prefs.getBoolean(KEY_SHOW_CONTACTS, true),
-            maxWidgetContacts = maxWidgetContacts,
-            hapticFeedback = prefs.getBoolean(KEY_HAPTIC_FEEDBACK, true),
-            reducedMotion = prefs.getBoolean(KEY_REDUCED_MOTION, false),
-            appOrder = parseAppOrder(prefs.getString(KEY_APP_ORDER, null)),
-            hiddenApps = parseHiddenApps(prefs.getString(KEY_HIDDEN_APPS, null))
-        )
+            LauncherSettings(
+                theme = theme,
+                font = font,
+                textSize = textSize,
+                tempUnit = tempUnit,
+                clockFormat = clockFormat,
+                showClockSeconds = prefs.safeBoolean(KEY_SHOW_SECONDS, false),
+                showAmPm = prefs.safeBoolean(KEY_SHOW_AM_PM, false),
+                clockSize = clockSize,
+                dateStyle = dateStyle,
+                iconStyle = iconStyle,
+                rowSpacing = rowSpacing,
+                showDividers = prefs.safeBoolean(KEY_SHOW_DIVIDERS, true),
+                showRowArrows = prefs.safeBoolean(KEY_SHOW_ROW_ARROWS, true),
+                showWeatherWidget = prefs.safeBoolean(KEY_SHOW_WEATHER, true),
+                showContactsWidget = prefs.safeBoolean(KEY_SHOW_CONTACTS, true),
+                maxWidgetContacts = maxWidgetContacts,
+                hapticFeedback = prefs.safeBoolean(KEY_HAPTIC_FEEDBACK, true),
+                reducedMotion = prefs.safeBoolean(KEY_REDUCED_MOTION, false),
+                appOrder = parseAppOrder(prefs.safeString(KEY_APP_ORDER)),
+                hiddenApps = parseHiddenApps(prefs.safeString(KEY_HIDDEN_APPS))
+            )
+        }.getOrDefault(LauncherSettings())
     }
 
     fun save(context: Context, settings: LauncherSettings) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit {
-            putString(KEY_THEME, settings.theme.name)
-            putString(KEY_FONT, settings.font.name)
-            putString(KEY_TEXT_SIZE, settings.textSize.name)
-            putString(KEY_TEMP_UNIT, settings.tempUnit.name)
-            putString(KEY_CLOCK_FORMAT, settings.clockFormat.name)
-            putBoolean(KEY_SHOW_SECONDS, settings.showClockSeconds)
-            putBoolean(KEY_SHOW_AM_PM, settings.showAmPm)
-            putString(KEY_CLOCK_SIZE, settings.clockSize.name)
-            putString(KEY_DATE_STYLE, settings.dateStyle.name)
-            putString(KEY_ICON_STYLE, settings.iconStyle.name)
-            putString(KEY_ROW_SPACING, settings.rowSpacing.name)
-            putBoolean(KEY_SHOW_DIVIDERS, settings.showDividers)
-            putBoolean(KEY_SHOW_ROW_ARROWS, settings.showRowArrows)
-            putBoolean(KEY_SHOW_WEATHER, settings.showWeatherWidget)
-            putBoolean(KEY_SHOW_CONTACTS, settings.showContactsWidget)
-            putInt(KEY_MAX_WIDGET_CONTACTS, settings.maxWidgetContacts)
-            putBoolean(KEY_HAPTIC_FEEDBACK, settings.hapticFeedback)
-            putBoolean(KEY_REDUCED_MOTION, settings.reducedMotion)
-            putString(KEY_APP_ORDER, settings.appOrder.joinToString(",") { it.name })
-            putString(KEY_HIDDEN_APPS, settings.hiddenApps.joinToString(",") { it.name })
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit {
+                putString(KEY_THEME, settings.theme.name)
+                putString(KEY_FONT, settings.font.name)
+                putString(KEY_TEXT_SIZE, settings.textSize.name)
+                putString(KEY_TEMP_UNIT, settings.tempUnit.name)
+                putString(KEY_CLOCK_FORMAT, settings.clockFormat.name)
+                putBoolean(KEY_SHOW_SECONDS, settings.showClockSeconds)
+                putBoolean(KEY_SHOW_AM_PM, settings.showAmPm)
+                putString(KEY_CLOCK_SIZE, settings.clockSize.name)
+                putString(KEY_DATE_STYLE, settings.dateStyle.name)
+                putString(KEY_ICON_STYLE, settings.iconStyle.name)
+                putString(KEY_ROW_SPACING, settings.rowSpacing.name)
+                putBoolean(KEY_SHOW_DIVIDERS, settings.showDividers)
+                putBoolean(KEY_SHOW_ROW_ARROWS, settings.showRowArrows)
+                putBoolean(KEY_SHOW_WEATHER, settings.showWeatherWidget)
+                putBoolean(KEY_SHOW_CONTACTS, settings.showContactsWidget)
+                putInt(KEY_MAX_WIDGET_CONTACTS, settings.maxWidgetContacts)
+                putBoolean(KEY_HAPTIC_FEEDBACK, settings.hapticFeedback)
+                putBoolean(KEY_REDUCED_MOTION, settings.reducedMotion)
+                putString(KEY_APP_ORDER, settings.appOrder.joinToString(",") { it.name })
+                putString(KEY_HIDDEN_APPS, settings.hiddenApps.joinToString(",") { it.name })
+            }
         }
     }
 
     fun isSystemReducedMotion(context: Context): Boolean {
-        return try {
+        return runCatching {
             Settings.Global.getFloat(
                 context.contentResolver,
                 Settings.Global.ANIMATOR_DURATION_SCALE,
                 1f
             ) == 0f
-        } catch (_: SecurityException) {
-            false
-        }
+        }.getOrDefault(false)
     }
+
+    private fun SharedPreferences.safeString(key: String): String? =
+        runCatching { getString(key, null) }.getOrNull()
+
+    private fun SharedPreferences.safeBoolean(key: String, default: Boolean): Boolean =
+        runCatching { getBoolean(key, default) }.getOrDefault(default)
+
+    private fun SharedPreferences.safeInt(key: String, default: Int): Int =
+        runCatching { getInt(key, default) }.getOrDefault(default)
 
     private inline fun <reified E : Enum<E>> enumByName(raw: String?, default: E): E {
         if (raw.isNullOrBlank()) return default
