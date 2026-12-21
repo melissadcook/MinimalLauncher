@@ -80,7 +80,7 @@ internal fun WeatherHeaderWidget(
     val slideOffsetPx = with(density) { 6.dp.toPx() }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    var widgetBounds by remember { mutableStateOf<Rect?>(null) }
+    val widgetBounds = remember { BoundsRef() }
 
     val entranceProgress = remember { Animatable(1f) }
     val accentSweep = remember { Animatable(1f) }
@@ -178,12 +178,15 @@ internal fun WeatherHeaderWidget(
         }
     }
 
-    val tempStyle = MaterialTheme.typography.displayMedium.copy(
-        fontSize = 26.sp,
-        lineHeight = 34.sp,
-        fontWeight = FontWeight.Normal,
-        fontFeatureSettings = "tnum"
-    )
+    val baseDisplayStyle = MaterialTheme.typography.displayMedium
+    val tempStyle = remember(baseDisplayStyle) {
+        baseDisplayStyle.copy(
+            fontSize = 26.sp,
+            lineHeight = 34.sp,
+            fontWeight = FontWeight.Normal,
+            fontFeatureSettings = "tnum"
+        )
+    }
 
     Column(
         horizontalAlignment = Alignment.End,
@@ -191,7 +194,7 @@ internal fun WeatherHeaderWidget(
         modifier = modifier
             .widthIn(max = 176.dp)
             .onGloballyPositioned { coords ->
-                widgetBounds = coords.boundsInRoot()
+                widgetBounds.value = coords.boundsInRoot()
             }
             .graphicsLayer {
                 val p = entranceProgress.value
@@ -201,7 +204,7 @@ internal fun WeatherHeaderWidget(
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
-                onClick = { onClick(widgetBounds) },
+                onClick = { onClick(widgetBounds.value) },
                 onLongClick = onLongClick
             )
     ) {

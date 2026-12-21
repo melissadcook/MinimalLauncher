@@ -113,7 +113,7 @@ internal fun ClockHeader(
     val slideOffsetPx = with(density) { 6.dp.toPx() }
     val entranceProgress = remember { Animatable(1f) }
     val accentSweep = remember { Animatable(1f) }
-    var headerBounds by remember { mutableStateOf<Rect?>(null) }
+    val headerBounds = remember { BoundsRef() }
 
     LaunchedEffect(entranceTrigger) {
         if (entranceTrigger == 0) {
@@ -138,7 +138,7 @@ internal fun ClockHeader(
     }
 
     val baseModifier = modifier
-        .onGloballyPositioned { coords -> headerBounds = coords.boundsInRoot() }
+        .onGloballyPositioned { coords -> headerBounds.value = coords.boundsInRoot() }
         .graphicsLayer {
             val p = entranceProgress.value
             alpha = 0.85f + 0.15f * p
@@ -148,7 +148,7 @@ internal fun ClockHeader(
         baseModifier.combinedClickable(
             interactionSource = remember { MutableInteractionSource() },
             indication = null,
-            onClick = { onClick?.invoke(headerBounds) },
+            onClick = { onClick?.invoke(headerBounds.value) },
             onLongClick = onLongClick
         )
     } else {
@@ -229,17 +229,19 @@ private fun RollingClockText(
 ) {
     val baseDisplayStyle = MaterialTheme.typography.displayMedium
     val hasSeconds = timeText.count { it == ':' } >= 2
-    val widthFactor = when {
-        hasSeconds && hasAmPm -> 0.72f
-        hasSeconds -> 0.76f
-        else -> 1f
+    val clockStyle = remember(baseDisplayStyle, clockSize, hasSeconds, hasAmPm) {
+        val widthFactor = when {
+            hasSeconds && hasAmPm -> 0.72f
+            hasSeconds -> 0.76f
+            else -> 1f
+        }
+        val effectiveScale = clockSize.scale * widthFactor
+        baseDisplayStyle.copy(
+            fontSize = (baseDisplayStyle.fontSize.value * effectiveScale).sp,
+            lineHeight = (baseDisplayStyle.lineHeight.value * effectiveScale).sp,
+            fontFeatureSettings = "tnum"
+        )
     }
-    val effectiveScale = clockSize.scale * widthFactor
-    val clockStyle = baseDisplayStyle.copy(
-        fontSize = (baseDisplayStyle.fontSize.value * effectiveScale).sp,
-        lineHeight = (baseDisplayStyle.lineHeight.value * effectiveScale).sp,
-        fontFeatureSettings = "tnum"
-    )
     val colonAlpha = if (animateColon && !reducedMotion) {
         val infiniteTransition = rememberInfiniteTransition(label = "clockColon")
         val animated by infiniteTransition.animateFloat(

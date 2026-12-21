@@ -42,7 +42,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -69,7 +68,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -100,8 +101,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -137,24 +138,6 @@ fun MinimalLauncherScreen(
     val scrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
 
-    val systemClock = rememberSystemClockState(showSeconds = settings.showClockSeconds)
-    val effective24Hour = settings.resolve24HourFormat(systemClock.is24HourFormat)
-    val clockDisplay = remember(
-        systemClock,
-        effective24Hour,
-        settings.showClockSeconds,
-        settings.showAmPm,
-        settings.dateStyle
-    ) {
-        formatClockDisplay(
-            timeMillis = systemClock.timeMillis,
-            use24Hour = effective24Hour,
-            showSeconds = settings.showClockSeconds,
-            showAmPm = settings.showAmPm,
-            dateStyle = settings.dateStyle
-        )
-    }
-
     var shortcutSheetAppName by rememberSaveable { mutableStateOf<String?>(null) }
     val shortcutSheetApp = shortcutSheetAppName?.let { raw ->
         LauncherApp.entries.firstOrNull { it.name == raw }
@@ -165,16 +148,6 @@ fun MinimalLauncherScreen(
         settings.swipeRightAction == SwipeAction.FLASHLIGHT ||
         shortcutSheetApp == LauncherApp.CAMERA
     val flashlightState = rememberFlashlightState(enabled = needsFlashlight)
-    val batteryStatus = rememberBatteryStatus(enabled = settings.showBatteryIndicator)
-    val nextAlarmMillis = rememberNextAlarmMillis(enabled = settings.showNextAlarm)
-    val nextAlarmText = remember(nextAlarmMillis, effective24Hour, resources) {
-        nextAlarmMillis?.let { millis ->
-            resources.getString(
-                R.string.next_alarm_label,
-                formatNextAlarmText(triggerMillis = millis, use24Hour = effective24Hour)
-            )
-        }
-    }
 
     val triggerHaptic: (Int) -> Unit = remember(view, settings.hapticFeedback) {
         { constant ->
@@ -226,10 +199,12 @@ fun MinimalLauncherScreen(
 
     val effectiveDarkTheme = settings.resolveDarkTheme(isSystemInDarkTheme())
     val effectiveReducedMotion = settings.reducedMotion || systemReducedMotion
+    val visibleApps = remember(settings.appOrder, settings.hiddenApps) { settings.visibleApps }
 
     val currentWeatherState by rememberUpdatedState(weatherState)
     val currentLastFetchFailed by rememberUpdatedState(lastFetchFailed)
     val currentShowWeather by rememberUpdatedState(settings.showWeatherWidget)
+    val currentHasPromptedLocation by rememberUpdatedState(hasPromptedLocation)
 
     val canLaunchNow: () -> Boolean = remember {
         {
@@ -385,6 +360,93 @@ fun MinimalLauncherScreen(
                 manualPromptStartedAt = 0L
             }
         }
+    }
+
+    val onManualDefaultHome = remember(requestDefaultHome) { { requestDefaultHome(true) } }
+    val onOpenCustomize = remember(triggerHaptic) {
+        {
+            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+            showCustomizationSheet = true
+        }
+    }
+    val onManageContacts = remember(triggerHaptic) {
+        {
+            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+            speedDialSheetModeName = SpeedDialMode.MESSAGES.name
+        }
+    }
+    val onAppLongClick: (LauncherApp) -> Unit = remember(triggerHaptic) {
+        { app ->
+            triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
+            shortcutSheetAppName = app.name
+        }
+    }
+    val onClockClick: (Rect?) -> Unit = remember(context, view, resources, triggerHaptic, showSnackbar) {
+        { bounds ->
+            if (canLaunchNow()) {
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                val launched = AppLauncher.launchClock(context, buildClipRevealOptions(view, bounds))
+                if (!launched) {
+                    showSnackbar(
+                        resources.getString(R.string.app_not_available, resources.getString(R.string.app_clock))
+                    )
+                }
+            }
+        }
+    }
+    val onWeatherWidgetClick: (Rect?) -> Unit = remember(
+        context,
+        view,
+        locationPermissionLauncher,
+        onLaunchApp,
+        triggerHaptic,
+        requestForceWeatherRefresh
+    ) {
+        { bounds ->
+            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+            if (!WeatherRepository.hasLocationPermission(context) && !currentHasPromptedLocation) {
+                hasPromptedLocation = true
+                runCatching {
+                    locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                }
+            } else if (currentWeatherState is WeatherUiState.Unavailable) {
+                requestForceWeatherRefresh()
+            } else if (canLaunchNow()) {
+                val launched = onLaunchApp(LauncherApp.WEATHER, buildClipRevealOptions(view, bounds))
+                if (!launched) {
+                    requestForceWeatherRefresh()
+                }
+            }
+        }
+    }
+    val onWeatherWidgetLongClick = remember(triggerHaptic, requestForceWeatherRefresh) {
+        {
+            triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
+            requestForceWeatherRefresh()
+        }
+    }
+    val onSwipeThresholdCrossed = remember(triggerHaptic) {
+        { triggerHaptic(HapticFeedbackConstants.CLOCK_TICK) }
+    }
+    val onSwipeLeft: (() -> Unit)? = remember(settings.swipeLeftAction, executeSwipeAction) {
+        if (settings.swipeLeftAction != SwipeAction.NONE) {
+            { executeSwipeAction(settings.swipeLeftAction) }
+        } else {
+            null
+        }
+    }
+    val onSwipeRight: (() -> Unit)? = remember(settings.swipeRightAction, executeSwipeAction) {
+        if (settings.swipeRightAction != SwipeAction.NONE) {
+            { executeSwipeAction(settings.swipeRightAction) }
+        } else {
+            null
+        }
+    }
+    val formatAppLabel: (LauncherApp, String) -> String = remember(settings.customAppLabels, settings.textCase) {
+        { app, defaultLabel -> settings.formatAppLabel(app, defaultLabel) }
+    }
+    val formatTemperature: (Int) -> String = remember(settings.tempUnit) {
+        { celsius -> settings.formatTemperature(celsius) }
     }
 
     LaunchedEffect(homePressSignal) {
@@ -591,16 +653,30 @@ fun MinimalLauncherScreen(
         }
     }
 
+    val effectiveEntranceTrigger = if (effectiveReducedMotion) 0 else entranceTrigger
+
     MinimalLauncherContent(
-        timeText = clockDisplay.timeText,
-        dateText = clockDisplay.dateText,
-        amPmText = clockDisplay.amPmText,
-        alarmText = nextAlarmText,
+        timeText = "",
+        dateText = "",
+        clockSlot = { slotModifier ->
+            LiveClockHeaderSlot(
+                settings = settings,
+                reducedMotion = effectiveReducedMotion,
+                entranceTrigger = effectiveEntranceTrigger,
+                onClick = onClockClick,
+                onLongClick = onOpenCustomize,
+                modifier = slotModifier
+            )
+        },
+        batterySlot = if (settings.showBatteryIndicator) {
+            { LiveBatteryReadout() }
+        } else {
+            null
+        },
         clockSize = settings.clockSize,
-        animateClockColon = !effectiveReducedMotion && !settings.showClockSeconds && entranceTrigger > 0,
         reducedMotion = effectiveReducedMotion,
-        apps = settings.visibleApps,
-        formatAppLabel = { app, defaultLabel -> settings.formatAppLabel(app, defaultLabel) },
+        apps = visibleApps,
+        formatAppLabel = formatAppLabel,
         iconStyle = settings.iconStyle,
         appLayout = settings.appLayout,
         appAlignment = settings.appAlignment,
@@ -610,81 +686,30 @@ fun MinimalLauncherScreen(
         showFlashlight = settings.showFlashlightButton && flashlightState.isAvailable,
         flashlightOn = flashlightState.isOn,
         onToggleFlashlight = toggleFlashlight,
-        batteryLabel = if (settings.showBatteryIndicator) batteryStatus?.formatLabel() else null,
         isDefaultHome = isDefaultHome,
-        onRequestDefaultHome = { requestDefaultHome(true) },
+        onRequestDefaultHome = onManualDefaultHome,
         snackbarHostState = snackbarHostState,
         scrollState = scrollState,
-        entranceTrigger = if (effectiveReducedMotion) 0 else entranceTrigger,
+        entranceTrigger = effectiveEntranceTrigger,
         launchingApp = launchingApp,
         shakeEvent = shakeEvent,
         weatherState = if (settings.showWeatherWidget) weatherState else null,
-        formatTemperature = settings::formatTemperature,
-        onClockClick = { bounds ->
-            if (!canLaunchNow()) return@MinimalLauncherContent
-            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-            val launched = AppLauncher.launchClock(context, buildClipRevealOptions(view, bounds))
-            if (!launched) {
-                showSnackbar(
-                    resources.getString(R.string.app_not_available, resources.getString(R.string.app_clock))
-                )
-            }
-        },
-        onWeatherWidgetClick = { bounds ->
-            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-            if (!WeatherRepository.hasLocationPermission(context) && !hasPromptedLocation) {
-                hasPromptedLocation = true
-                runCatching {
-                    locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-                }
-                return@MinimalLauncherContent
-            }
-            if (weatherState is WeatherUiState.Unavailable) {
-                requestForceWeatherRefresh()
-                return@MinimalLauncherContent
-            }
-            if (!canLaunchNow()) return@MinimalLauncherContent
-            val launched = onLaunchApp(LauncherApp.WEATHER, buildClipRevealOptions(view, bounds))
-            if (!launched) {
-                requestForceWeatherRefresh()
-            }
-        },
-        onWeatherWidgetLongClick = {
-            triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
-            requestForceWeatherRefresh()
-        },
-        onAppLongClick = { app ->
-            triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
-            shortcutSheetAppName = app.name
-        },
-        onOpenCustomize = {
-            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-            showCustomizationSheet = true
-        },
+        formatTemperature = formatTemperature,
+        onWeatherWidgetClick = onWeatherWidgetClick,
+        onWeatherWidgetLongClick = onWeatherWidgetLongClick,
+        onAppLongClick = onAppLongClick,
+        onOpenCustomize = onOpenCustomize,
         swipeLeftAction = settings.swipeLeftAction,
         swipeRightAction = settings.swipeRightAction,
-        onSwipeThresholdCrossed = {
-            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
-        },
-        onSwipeLeft = if (settings.swipeLeftAction != SwipeAction.NONE) {
-            { executeSwipeAction(settings.swipeLeftAction) }
-        } else {
-            null
-        },
-        onSwipeRight = if (settings.swipeRightAction != SwipeAction.NONE) {
-            { executeSwipeAction(settings.swipeRightAction) }
-        } else {
-            null
-        },
+        onSwipeThresholdCrossed = onSwipeThresholdCrossed,
+        onSwipeLeft = onSwipeLeft,
+        onSwipeRight = onSwipeRight,
         showContactsWidget = settings.showContactsWidget,
         maxWidgetContacts = settings.maxWidgetContacts,
         contacts = speedDialContacts,
         onCallContact = callContact,
         onMessageContact = messageContact,
-        onManageContacts = {
-            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-            speedDialSheetModeName = SpeedDialMode.MESSAGES.name
-        },
+        onManageContacts = onManageContacts,
         onAppClick = {},
         onAppClickWithBounds = launchAppAction,
         modifier = modifier
@@ -869,6 +894,78 @@ fun MinimalLauncherScreen(
     }
 }
 
+/**
+ * Isolated clock + alarm scope so 1-second/1-minute clock ticks only recompose
+ * [ClockHeader] and never recompose the top bar, weather, contacts, or app list.
+ */
+@Composable
+private fun LiveClockHeaderSlot(
+    settings: LauncherSettings,
+    reducedMotion: Boolean,
+    entranceTrigger: Int,
+    onClick: (Rect?) -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val resources = LocalResources.current
+    val systemClock = rememberSystemClockState(showSeconds = settings.showClockSeconds)
+    val effective24Hour = settings.resolve24HourFormat(systemClock.is24HourFormat)
+    val clockDisplay = remember(
+        systemClock,
+        effective24Hour,
+        settings.showClockSeconds,
+        settings.showAmPm,
+        settings.dateStyle
+    ) {
+        formatClockDisplay(
+            timeMillis = systemClock.timeMillis,
+            use24Hour = effective24Hour,
+            showSeconds = settings.showClockSeconds,
+            showAmPm = settings.showAmPm,
+            dateStyle = settings.dateStyle
+        )
+    }
+    val nextAlarmMillis = rememberNextAlarmMillis(enabled = settings.showNextAlarm)
+    val nextAlarmText = remember(nextAlarmMillis, effective24Hour, resources) {
+        nextAlarmMillis?.let { millis ->
+            resources.getString(
+                R.string.next_alarm_label,
+                formatNextAlarmText(triggerMillis = millis, use24Hour = effective24Hour)
+            )
+        }
+    }
+
+    ClockHeader(
+        timeText = clockDisplay.timeText,
+        dateText = clockDisplay.dateText,
+        amPmText = clockDisplay.amPmText,
+        alarmText = nextAlarmText,
+        clockSize = settings.clockSize,
+        animateColon = !reducedMotion && !settings.showClockSeconds && entranceTrigger > 0,
+        reducedMotion = reducedMotion,
+        entranceTrigger = entranceTrigger,
+        modifier = modifier,
+        onClick = onClick,
+        onLongClick = onLongClick
+    )
+}
+
+/**
+ * Isolated battery scope so ACTION_BATTERY_CHANGED updates never recompose the rest of Home.
+ */
+@Composable
+private fun LiveBatteryReadout() {
+    val batteryStatus = rememberBatteryStatus(enabled = true)
+    val label = batteryStatus?.formatLabel() ?: return
+    Text(
+        text = label,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        softWrap = false
+    )
+}
+
 private fun buildClipRevealOptions(view: View, bounds: Rect?): Bundle? {
     val rect = bounds ?: return null
     if (!view.isAttachedToWindow || view.width <= 0 || view.height <= 0) return null
@@ -896,6 +993,8 @@ fun MinimalLauncherContent(
     modifier: Modifier = Modifier,
     amPmText: String? = null,
     alarmText: String? = null,
+    clockSlot: (@Composable (Modifier) -> Unit)? = null,
+    batterySlot: (@Composable () -> Unit)? = null,
     clockSize: ClockSizePreference = ClockSizePreference.NORMAL,
     animateClockColon: Boolean = false,
     reducedMotion: Boolean = false,
@@ -948,17 +1047,27 @@ fun MinimalLauncherContent(
     val swipeDragAnim = remember { Animatable(0f) }
     val swipeScope = rememberCoroutineScope()
 
-    // Single shared Animatable driving all architectural hairline divider sweeps in 1 coroutine.
-    val dividerSweep = remember { Animatable(1f) }
+    // Single master Animatable driving dividers, contacts, and all app rows in 1 coroutine.
+    val homeReturnProgress = remember { Animatable(1f) }
     LaunchedEffect(entranceTrigger) {
         if (entranceTrigger == 0) {
-            dividerSweep.snapTo(1f)
+            homeReturnProgress.snapTo(1f)
         } else {
-            dividerSweep.snapTo(0.25f)
-            dividerSweep.animateTo(
+            homeReturnProgress.snapTo(0f)
+            homeReturnProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 260, easing = ExpoOutEasing)
+                animationSpec = tween(durationMillis = 240, easing = ExpoOutEasing)
             )
+        }
+    }
+
+    val resolvedAppClick: (LauncherApp, Rect?) -> Unit = remember(onAppClickWithBounds, onAppClick) {
+        { app, bounds ->
+            if (onAppClickWithBounds != null) {
+                onAppClickWithBounds(app, bounds)
+            } else {
+                onAppClick(app)
+            }
         }
     }
 
@@ -1042,22 +1151,21 @@ fun MinimalLauncherContent(
             }
         }
     ) { innerPadding ->
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .then(swipeModifier),
             contentAlignment = Alignment.TopCenter
         ) {
-            val viewportHeight = maxHeight
-            val showTopUtilityStrip = showFlashlight || batteryLabel != null || onOpenCustomize != null
+            val showTopUtilityStrip =
+                showFlashlight || batterySlot != null || batteryLabel != null || onOpenCustomize != null
 
             Column(
                 modifier = Modifier
                     .widthIn(max = 520.dp)
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .verticalScroll(scrollState)
-                    .heightIn(min = viewportHeight)
                     .padding(horizontal = 28.dp)
                     .padding(top = 8.dp, bottom = 16.dp)
             ) {
@@ -1078,7 +1186,9 @@ fun MinimalLauncherContent(
                                     onClick = onToggleFlashlight
                                 )
                             }
-                            if (batteryLabel != null) {
+                            if (batterySlot != null) {
+                                batterySlot()
+                            } else if (batteryLabel != null) {
                                 Text(
                                     text = batteryLabel,
                                     style = MaterialTheme.typography.bodySmall,
@@ -1127,19 +1237,23 @@ fun MinimalLauncherContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Top
                 ) {
-                    ClockHeader(
-                        timeText = timeText,
-                        dateText = dateText,
-                        amPmText = amPmText,
-                        alarmText = alarmText,
-                        clockSize = clockSize,
-                        animateColon = animateClockColon,
-                        reducedMotion = reducedMotion,
-                        entranceTrigger = entranceTrigger,
-                        modifier = Modifier.fillMaxHeight(),
-                        onClick = onClockClick,
-                        onLongClick = onOpenCustomize
-                    )
+                    if (clockSlot != null) {
+                        clockSlot(Modifier.fillMaxHeight())
+                    } else {
+                        ClockHeader(
+                            timeText = timeText,
+                            dateText = dateText,
+                            amPmText = amPmText,
+                            alarmText = alarmText,
+                            clockSize = clockSize,
+                            animateColon = animateClockColon,
+                            reducedMotion = reducedMotion,
+                            entranceTrigger = entranceTrigger,
+                            modifier = Modifier.fillMaxHeight(),
+                            onClick = onClockClick,
+                            onLongClick = onOpenCustomize
+                        )
+                    }
 
                     if (weatherState != null) {
                         Spacer(modifier = Modifier.width(12.dp))
@@ -1163,7 +1277,7 @@ fun MinimalLauncherContent(
                         contacts = contacts,
                         maxDisplayed = maxWidgetContacts,
                         reducedMotion = reducedMotion,
-                        entranceTrigger = entranceTrigger,
+                        entranceProgressProvider = { homeReturnProgress.value },
                         onCallContact = onCallContact,
                         onMessageContact = onMessageContact,
                         onManageContacts = onManageContacts
@@ -1174,61 +1288,61 @@ fun MinimalLauncherContent(
 
                 when (appLayout) {
                     AppLayoutPreference.LIST -> {
-                        val totalDividers = (apps.size + 1).coerceAtLeast(1)
+                        val totalItems = apps.size.coerceAtLeast(1)
+                        val totalDividers = totalItems + 1
                         Column(modifier = Modifier.fillMaxWidth()) {
                             if (showDividers) {
                                 ArchitecturalHairlineDivider(
                                     progressProvider = {
-                                        staggeredSweep(dividerSweep.value, 0, totalDividers)
+                                        staggeredSweep(homeReturnProgress.value, 0, totalDividers)
                                     }
                                 )
                             }
                             apps.forEachIndexed { index, app ->
-                                val defaultLabel = stringResource(id = app.labelRes)
-                                val displayLabel = formatAppLabel(app, defaultLabel)
-                                val isLaunchingThis = launchingApp == app
-                                val isOtherLaunching = launchingApp != null && !isLaunchingThis
-                                val rowShakeTrigger = if (shakeEvent?.first == app) shakeEvent.second else 0
+                                key(app) {
+                                    val defaultLabel = stringResource(id = app.labelRes)
+                                    val displayLabel = formatAppLabel(app, defaultLabel)
+                                    val isLaunchingThis = launchingApp == app
+                                    val isOtherLaunching = launchingApp != null && !isLaunchingThis
+                                    val rowShakeTrigger = if (shakeEvent?.first == app) shakeEvent.second else 0
 
-                                LauncherAppRow(
-                                    app = app,
-                                    label = displayLabel,
-                                    index = index,
-                                    iconStyle = iconStyle,
-                                    alignment = appAlignment,
-                                    rowSpacing = rowSpacing,
-                                    showRowArrow = showRowArrows && appAlignment != AppAlignmentPreference.CENTER,
-                                    reducedMotion = reducedMotion,
-                                    entranceTrigger = entranceTrigger,
-                                    isLaunching = isLaunchingThis,
-                                    isReceded = isOtherLaunching,
-                                    shakeTrigger = rowShakeTrigger,
-                                    onClick = { bounds ->
-                                        if (onAppClickWithBounds != null) {
-                                            onAppClickWithBounds(app, bounds)
-                                        } else {
-                                            onAppClick(app)
-                                        }
-                                    },
-                                    onLongClick = onAppLongClick?.let { handler -> { handler(app) } }
-                                )
-                                if (showDividers) {
-                                    ArchitecturalHairlineDivider(
-                                        progressProvider = {
-                                            staggeredSweep(dividerSweep.value, index + 1, totalDividers)
-                                        }
+                                    LauncherAppRow(
+                                        app = app,
+                                        label = displayLabel,
+                                        iconStyle = iconStyle,
+                                        alignment = appAlignment,
+                                        rowSpacing = rowSpacing,
+                                        showRowArrow = showRowArrows && appAlignment != AppAlignmentPreference.CENTER,
+                                        reducedMotion = reducedMotion,
+                                        entranceProgressProvider = {
+                                            staggeredRowEntrance(homeReturnProgress.value, index, totalItems)
+                                        },
+                                        isLaunching = isLaunchingThis,
+                                        isReceded = isOtherLaunching,
+                                        shakeTrigger = rowShakeTrigger,
+                                        onAppClick = resolvedAppClick,
+                                        onAppLongClick = onAppLongClick
                                     )
+                                    if (showDividers) {
+                                        ArchitecturalHairlineDivider(
+                                            progressProvider = {
+                                                staggeredSweep(homeReturnProgress.value, index + 1, totalDividers)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
                     AppLayoutPreference.GRID_TWO_COLUMN -> {
+                        val totalItems = apps.size.coerceAtLeast(1)
+                        val rows = remember(apps) { apps.chunked(2) }
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            apps.chunked(2).forEachIndexed { rowIndex, pair ->
+                            rows.forEachIndexed { rowIndex, pair ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1236,38 +1350,35 @@ fun MinimalLauncherContent(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     pair.forEachIndexed { colIndex, app ->
-                                        val index = rowIndex * 2 + colIndex
-                                        val defaultLabel = stringResource(id = app.labelRes)
-                                        val displayLabel = formatAppLabel(app, defaultLabel)
-                                        val isLaunchingThis = launchingApp == app
-                                        val isOtherLaunching = launchingApp != null && !isLaunchingThis
-                                        val tileShakeTrigger =
-                                            if (shakeEvent?.first == app) shakeEvent.second else 0
+                                        key(app) {
+                                            val index = rowIndex * 2 + colIndex
+                                            val defaultLabel = stringResource(id = app.labelRes)
+                                            val displayLabel = formatAppLabel(app, defaultLabel)
+                                            val isLaunchingThis = launchingApp == app
+                                            val isOtherLaunching = launchingApp != null && !isLaunchingThis
+                                            val tileShakeTrigger =
+                                                if (shakeEvent?.first == app) shakeEvent.second else 0
 
-                                        LauncherAppGridTile(
-                                            app = app,
-                                            label = displayLabel,
-                                            index = index,
-                                            iconStyle = iconStyle,
-                                            rowSpacing = rowSpacing,
-                                            showBorder = showDividers,
-                                            reducedMotion = reducedMotion,
-                                            entranceTrigger = entranceTrigger,
-                                            isLaunching = isLaunchingThis,
-                                            isReceded = isOtherLaunching,
-                                            shakeTrigger = tileShakeTrigger,
-                                            onClick = { bounds ->
-                                                if (onAppClickWithBounds != null) {
-                                                    onAppClickWithBounds(app, bounds)
-                                                } else {
-                                                    onAppClick(app)
-                                                }
-                                            },
-                                            onLongClick = onAppLongClick?.let { handler -> { handler(app) } },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxHeight()
-                                        )
+                                            LauncherAppGridTile(
+                                                app = app,
+                                                label = displayLabel,
+                                                iconStyle = iconStyle,
+                                                rowSpacing = rowSpacing,
+                                                showBorder = showDividers,
+                                                reducedMotion = reducedMotion,
+                                                entranceProgressProvider = {
+                                                    staggeredRowEntrance(homeReturnProgress.value, index, totalItems)
+                                                },
+                                                isLaunching = isLaunchingThis,
+                                                isReceded = isOtherLaunching,
+                                                shakeTrigger = tileShakeTrigger,
+                                                onAppClick = resolvedAppClick,
+                                                onAppLongClick = onAppLongClick,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxHeight()
+                                            )
+                                        }
                                     }
                                     if (pair.size == 1) {
                                         Spacer(modifier = Modifier.weight(1f))
@@ -1279,24 +1390,14 @@ fun MinimalLauncherContent(
                 }
             }
 
-            // Kinetic edge indicator for horizontal swipe shortcuts (zero-overhead when idle).
-            val dragPx = swipeDragAnim.value
-            if (abs(dragPx) > 6f) {
-                val isSwipingLeft = dragPx < 0f
-                val activeAction = if (isSwipingLeft) swipeLeftAction else swipeRightAction
-                if (activeAction != SwipeAction.NONE) {
-                    val progress = (abs(dragPx) / swipeThresholdPx).coerceIn(0f, 1f)
-                    val armed = abs(dragPx) >= swipeThresholdPx
-                    SwipeEdgeIndicator(
-                        action = activeAction,
-                        progress = progress,
-                        armed = armed,
-                        fromRightEdge = isSwipingLeft,
-                        modifier = Modifier
-                            .align(if (isSwipingLeft) Alignment.CenterEnd else Alignment.CenterStart)
-                            .padding(horizontal = 16.dp)
-                    )
-                }
+            if (hasHorizontalSwipe) {
+                SwipeEdgeOverlay(
+                    dragPxProvider = { swipeDragAnim.value },
+                    swipeThresholdPx = swipeThresholdPx,
+                    swipeLeftAction = swipeLeftAction,
+                    swipeRightAction = swipeRightAction,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
     }
@@ -1306,7 +1407,14 @@ private fun staggeredSweep(master: Float, index: Int, total: Int): Float {
     if (master >= 0.999f) return 1f
     val staggerWindow = 0.35f
     val start = if (total > 1) (index.toFloat() / (total - 1)) * staggerWindow else 0f
-    return ((master - start) / (1f - staggerWindow)).coerceIn(0.2f, 1f)
+    return ((master - start) / (1f - staggerWindow)).coerceIn(0.25f, 1f)
+}
+
+private fun staggeredRowEntrance(master: Float, index: Int, total: Int): Float {
+    if (master >= 0.999f) return 1f
+    val staggerWindow = 0.30f
+    val start = if (total > 1) (index.toFloat() / (total - 1)) * staggerWindow else 0f
+    return ((master - start) / (1f - staggerWindow)).coerceIn(0f, 1f)
 }
 
 @Composable
@@ -1324,10 +1432,45 @@ private fun ArchitecturalHairlineDivider(
     )
 }
 
+/**
+ * Isolated swipe overlay so continuous horizontal drag updates only run in GPU
+ * [graphicsLayer] and never recompose [MinimalLauncherContent].
+ */
+@Composable
+private fun SwipeEdgeOverlay(
+    dragPxProvider: () -> Float,
+    swipeThresholdPx: Float,
+    swipeLeftAction: SwipeAction,
+    swipeRightAction: SwipeAction,
+    modifier: Modifier = Modifier
+) {
+    val isVisible by remember { derivedStateOf { abs(dragPxProvider()) > 6f } }
+    if (!isVisible) return
+
+    val isSwipingLeft by remember { derivedStateOf { dragPxProvider() < 0f } }
+    val armed by remember(swipeThresholdPx) {
+        derivedStateOf { abs(dragPxProvider()) >= swipeThresholdPx }
+    }
+    val activeAction = if (isSwipingLeft) swipeLeftAction else swipeRightAction
+    if (activeAction == SwipeAction.NONE) return
+
+    Box(modifier = modifier) {
+        SwipeEdgeIndicator(
+            action = activeAction,
+            progressProvider = { (abs(dragPxProvider()) / swipeThresholdPx).coerceIn(0f, 1f) },
+            armed = armed,
+            fromRightEdge = isSwipingLeft,
+            modifier = Modifier
+                .align(if (isSwipingLeft) Alignment.CenterEnd else Alignment.CenterStart)
+                .padding(horizontal = 16.dp)
+        )
+    }
+}
+
 @Composable
 private fun SwipeEdgeIndicator(
     action: SwipeAction,
-    progress: Float,
+    progressProvider: () -> Float,
     armed: Boolean,
     fromRightEdge: Boolean,
     modifier: Modifier = Modifier
@@ -1359,10 +1502,11 @@ private fun SwipeEdgeIndicator(
     Row(
         modifier = modifier
             .graphicsLayer {
-                alpha = progress
-                val offset = (1f - progress) * slidePx
+                val p = progressProvider()
+                alpha = p
+                val offset = (1f - p) * slidePx
                 translationX = if (fromRightEdge) offset else -offset
-                val s = 0.92f + 0.08f * progress
+                val s = 0.92f + 0.08f * p
                 scaleX = s
                 scaleY = s
             }
@@ -1534,19 +1678,18 @@ private fun CustomizeGearButton(
 private fun LauncherAppRow(
     app: LauncherApp,
     label: String,
-    index: Int,
     iconStyle: IconStylePreference,
     alignment: AppAlignmentPreference,
     rowSpacing: RowSpacingPreference,
     showRowArrow: Boolean,
     reducedMotion: Boolean,
-    entranceTrigger: Int,
+    entranceProgressProvider: () -> Float,
     isLaunching: Boolean,
     isReceded: Boolean,
     shakeTrigger: Int,
-    onClick: (Rect?) -> Unit,
+    onAppClick: (LauncherApp, Rect?) -> Unit,
     modifier: Modifier = Modifier,
-    onLongClick: (() -> Unit)? = null
+    onAppLongClick: ((LauncherApp) -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val slideOffsetPx = with(density) { 6.dp.toPx() }
@@ -1556,25 +1699,8 @@ private fun LauncherAppRow(
     val isPressed by interactionSource.collectIsPressedAsState()
     val isHighlighted = isPressed || isLaunching
 
-    var rowBounds by remember { mutableStateOf<Rect?>(null) }
-
-    val entrance = remember { Animatable(1f) }
+    val rowBounds = remember { BoundsRef() }
     val shakeOffset = remember { Animatable(0f) }
-
-    LaunchedEffect(entranceTrigger) {
-        if (entranceTrigger == 0) {
-            entrance.snapTo(1f)
-        } else {
-            entrance.snapTo(0f)
-            if (index > 0) {
-                delay((index * 10L).coerceAtMost(80L))
-            }
-            entrance.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 150, easing = ExpoOutEasing)
-            )
-        }
-    }
 
     LaunchedEffect(shakeTrigger) {
         if (shakeTrigger > 0) {
@@ -1674,10 +1800,10 @@ private fun LauncherAppRow(
         modifier = modifier
             .fillMaxWidth()
             .onGloballyPositioned { coords ->
-                rowBounds = coords.boundsInRoot()
+                rowBounds.value = coords.boundsInRoot()
             }
             .graphicsLayer {
-                val e = entrance.value
+                val e = entranceProgressProvider()
                 val rowAlpha = 1f - 0.60f * recedeProgress
                 val rowScale = 1f - 0.012f * recedeProgress
                 alpha = (0.88f + 0.12f * e) * rowAlpha
@@ -1689,7 +1815,6 @@ private fun LauncherAppRow(
             .drawBehind {
                 if (highlightProgress > 0.001f) {
                     drawRect(color = highlightSurface.copy(alpha = highlightProgress))
-                    // Crisp Swiss architectural tick mark growing vertically from center on press.
                     val tickWidth = 2.dp.toPx()
                     val tickHeight = size.height * 0.56f * highlightProgress
                     val tickTop = (size.height - tickHeight) / 2f
@@ -1710,8 +1835,8 @@ private fun LauncherAppRow(
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
-                onClick = { onClick(rowBounds) },
-                onLongClick = onLongClick
+                onClick = { onAppClick(app, rowBounds.value) },
+                onLongClick = onAppLongClick?.let { handler -> { handler(app) } }
             )
             .padding(horizontal = 4.dp, vertical = rowSpacing.verticalPaddingDp.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1795,18 +1920,17 @@ private fun LauncherAppRow(
 private fun LauncherAppGridTile(
     app: LauncherApp,
     label: String,
-    index: Int,
     iconStyle: IconStylePreference,
     rowSpacing: RowSpacingPreference,
     showBorder: Boolean,
     reducedMotion: Boolean,
-    entranceTrigger: Int,
+    entranceProgressProvider: () -> Float,
     isLaunching: Boolean,
     isReceded: Boolean,
     shakeTrigger: Int,
-    onClick: (Rect?) -> Unit,
+    onAppClick: (LauncherApp, Rect?) -> Unit,
     modifier: Modifier = Modifier,
-    onLongClick: (() -> Unit)? = null
+    onAppLongClick: ((LauncherApp) -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val slideOffsetPx = with(density) { 6.dp.toPx() }
@@ -1814,25 +1938,8 @@ private fun LauncherAppGridTile(
     val isPressed by interactionSource.collectIsPressedAsState()
     val isHighlighted = isPressed || isLaunching
 
-    var tileBounds by remember { mutableStateOf<Rect?>(null) }
-
-    val entrance = remember { Animatable(1f) }
+    val tileBounds = remember { BoundsRef() }
     val shakeOffset = remember { Animatable(0f) }
-
-    LaunchedEffect(entranceTrigger) {
-        if (entranceTrigger == 0) {
-            entrance.snapTo(1f)
-        } else {
-            entrance.snapTo(0f)
-            if (index > 0) {
-                delay((index * 8L).coerceAtMost(64L))
-            }
-            entrance.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 150, easing = ExpoOutEasing)
-            )
-        }
-    }
 
     LaunchedEffect(shakeTrigger) {
         if (shakeTrigger > 0) {
@@ -1875,10 +1982,10 @@ private fun LauncherAppGridTile(
     Column(
         modifier = modifier
             .onGloballyPositioned { coords ->
-                tileBounds = coords.boundsInRoot()
+                tileBounds.value = coords.boundsInRoot()
             }
             .graphicsLayer {
-                val e = entrance.value
+                val e = entranceProgressProvider()
                 val rowAlpha = 1f - 0.60f * recedeProgress
                 val rowScale = (1f - 0.012f * recedeProgress) * (1f - 0.03f * highlightProgress)
                 alpha = (0.88f + 0.12f * e) * rowAlpha
@@ -1890,7 +1997,6 @@ private fun LauncherAppGridTile(
             .drawBehind {
                 if (highlightProgress > 0.001f) {
                     drawRect(color = highlightSurface.copy(alpha = highlightProgress))
-                    // Crisp horizontal architectural tick growing from bottom center on press.
                     val tickHeight = 2.dp.toPx()
                     val tickWidth = size.width * 0.45f * highlightProgress
                     val tickLeft = (size.width - tickWidth) / 2f
@@ -1913,8 +2019,8 @@ private fun LauncherAppGridTile(
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
-                onClick = { onClick(tileBounds) },
-                onLongClick = onLongClick
+                onClick = { onAppClick(app, tileBounds.value) },
+                onLongClick = onAppLongClick?.let { handler -> { handler(app) } }
             )
             .padding(horizontal = 10.dp, vertical = (rowSpacing.verticalPaddingDp + 2).dp),
         horizontalAlignment = Alignment.CenterHorizontally,

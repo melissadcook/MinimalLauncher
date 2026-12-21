@@ -1,6 +1,5 @@
 package com.example.minimallauncher
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -25,8 +24,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,7 +46,7 @@ internal fun MainContactsWidget(
     contacts: List<SpeedDialContact>,
     maxDisplayed: Int,
     reducedMotion: Boolean,
-    entranceTrigger: Int,
+    entranceProgressProvider: () -> Float,
     onCallContact: (SpeedDialContact) -> Unit,
     onMessageContact: (SpeedDialContact) -> Unit,
     onManageContacts: () -> Unit,
@@ -55,27 +54,13 @@ internal fun MainContactsWidget(
 ) {
     val density = LocalDensity.current
     val slideOffsetPx = with(density) { 6.dp.toPx() }
-    val entranceProgress = remember { Animatable(1f) }
-
-    LaunchedEffect(entranceTrigger) {
-        if (entranceTrigger == 0) {
-            entranceProgress.snapTo(1f)
-        } else {
-            entranceProgress.snapTo(0f)
-            entranceProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 160, easing = ExpoOutEasing)
-            )
-        }
-    }
-
-    val displayedContacts = contacts.take(maxDisplayed)
+    val displayedContacts = remember(contacts, maxDisplayed) { contacts.take(maxDisplayed) }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                val p = entranceProgress.value
+                val p = entranceProgressProvider()
                 alpha = 0.88f + 0.12f * p
                 translationY = (1f - p) * slideOffsetPx
             }
@@ -132,42 +117,46 @@ internal fun MainContactsWidget(
         } else {
             Spacer(modifier = Modifier.height(6.dp))
             displayedContacts.forEachIndexed { index, contact ->
-                if (index > 0) {
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .padding(vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = contact.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                key(contact.id) {
+                    if (index > 0) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = contact.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
 
-                    ContactWidgetActionButton(
-                        iconRes = R.drawable.ic_boring_phone,
-                        contentDescription = stringResource(id = R.string.content_desc_call, contact.name),
-                        reducedMotion = reducedMotion,
-                        onClick = { onCallContact(contact) }
-                    )
+                        ContactWidgetActionButton(
+                            contact = contact,
+                            iconRes = R.drawable.ic_boring_phone,
+                            contentDescription = stringResource(id = R.string.content_desc_call, contact.name),
+                            reducedMotion = reducedMotion,
+                            onAction = onCallContact
+                        )
 
-                    ContactWidgetActionButton(
-                        iconRes = R.drawable.ic_boring_messages,
-                        contentDescription = stringResource(id = R.string.content_desc_message, contact.name),
-                        reducedMotion = reducedMotion,
-                        onClick = { onMessageContact(contact) }
-                    )
+                        ContactWidgetActionButton(
+                            contact = contact,
+                            iconRes = R.drawable.ic_boring_messages,
+                            contentDescription = stringResource(id = R.string.content_desc_message, contact.name),
+                            reducedMotion = reducedMotion,
+                            onAction = onMessageContact
+                        )
+                    }
                 }
             }
         }
@@ -176,10 +165,11 @@ internal fun MainContactsWidget(
 
 @Composable
 private fun ContactWidgetActionButton(
+    contact: SpeedDialContact,
     iconRes: Int,
     contentDescription: String,
     reducedMotion: Boolean,
-    onClick: () -> Unit,
+    onAction: (SpeedDialContact) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -219,7 +209,7 @@ private fun ContactWidgetActionButton(
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
-                onClick = onClick
+                onClick = { onAction(contact) }
             )
             .padding(9.dp),
         contentAlignment = Alignment.Center
