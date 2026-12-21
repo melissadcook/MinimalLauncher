@@ -7,7 +7,6 @@ import android.content.IntentFilter
 import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -57,6 +56,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -71,7 +71,6 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 internal val ExpoOutEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
 
@@ -104,43 +103,19 @@ internal fun ClockHeader(
     clockSize: ClockSizePreference,
     animateColon: Boolean,
     reducedMotion: Boolean,
-    entranceTrigger: Int,
+    entranceProgressProvider: () -> Float,
     modifier: Modifier = Modifier,
     onClick: ((Rect?) -> Unit)? = null,
     onLongClick: (() -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val slideOffsetPx = with(density) { 6.dp.toPx() }
-    val entranceProgress = remember { Animatable(1f) }
-    val accentSweep = remember { Animatable(1f) }
     val headerBounds = remember { BoundsRef() }
-
-    LaunchedEffect(entranceTrigger) {
-        if (entranceTrigger == 0) {
-            entranceProgress.snapTo(1f)
-            accentSweep.snapTo(1f)
-        } else {
-            entranceProgress.snapTo(0f)
-            accentSweep.snapTo(0.2f)
-            launch {
-                entranceProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 160, easing = ExpoOutEasing)
-                )
-            }
-            launch {
-                accentSweep.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 220, easing = ExpoOutEasing)
-                )
-            }
-        }
-    }
 
     val baseModifier = modifier
         .onGloballyPositioned { coords -> headerBounds.value = coords.boundsInRoot() }
         .graphicsLayer {
-            val p = entranceProgress.value
+            val p = entranceProgressProvider()
             alpha = 0.85f + 0.15f * p
             translationY = (1f - p) * slideOffsetPx
         }
@@ -209,7 +184,7 @@ internal fun ClockHeader(
                     .width(28.dp)
                     .height(1.5.dp)
                     .graphicsLayer {
-                        scaleX = accentSweep.value
+                        scaleX = 0.2f + 0.8f * entranceProgressProvider()
                         transformOrigin = TransformOrigin(0f, 0.5f)
                     }
                     .background(MaterialTheme.colorScheme.onBackground)
@@ -242,22 +217,6 @@ private fun RollingClockText(
             fontFeatureSettings = "tnum"
         )
     }
-    val colonAlpha = if (animateColon && !reducedMotion) {
-        val infiniteTransition = rememberInfiniteTransition(label = "clockColon")
-        val animated by infiniteTransition.animateFloat(
-            initialValue = 1f,
-            targetValue = 0.28f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "colonAlpha"
-        )
-        animated
-    } else {
-        1f
-    }
-
     Row(
         modifier = modifier.clearAndSetSemantics {
             text = AnnotatedString(timeText)
@@ -269,13 +228,9 @@ private fun RollingClockText(
             val slotFromEnd = timeText.length - index
             key(slotFromEnd) {
                 if (ch == ':') {
-                    Text(
-                        text = ":",
+                    BreathingColon(
                         style = clockStyle,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.graphicsLayer { alpha = colonAlpha }
+                        animate = animateColon && !reducedMotion
                     )
                 } else if (reducedMotion) {
                     Text(
@@ -316,6 +271,43 @@ private fun RollingClockText(
             }
         }
     }
+}
+
+/**
+ * Reads the infinite breathing alpha exclusively inside [graphicsLayer] so idle
+ * clock frames run strictly on the GPU with zero Compose recompositions.
+ */
+@Composable
+private fun BreathingColon(
+    style: TextStyle,
+    animate: Boolean
+) {
+    val alphaState = if (animate) {
+        val infiniteTransition = rememberInfiniteTransition(label = "clockColon")
+        infiniteTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.28f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "colonAlpha"
+        )
+    } else {
+        null
+    }
+    Text(
+        text = ":",
+        style = style,
+        color = MaterialTheme.colorScheme.onBackground,
+        maxLines = 1,
+        softWrap = false,
+        modifier = if (alphaState != null) {
+            Modifier.graphicsLayer { alpha = alphaState.value }
+        } else {
+            Modifier
+        }
+    )
 }
 
 @Composable

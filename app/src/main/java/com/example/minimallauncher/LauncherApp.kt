@@ -68,33 +68,32 @@ enum class LauncherApp(
 object AppLauncher {
 
     fun launch(context: Context, app: LauncherApp, launchOptions: Bundle? = null): Boolean {
-        val candidates = buildCandidateIntents(context, app)
-        return launchCandidates(context, candidates, launchOptions)
+        return launchCandidates(context, candidateIntentsSequence(context, app), launchOptions)
     }
 
     fun launchClock(context: Context, launchOptions: Bundle? = null): Boolean {
         val pm = context.packageManager
-        val candidates = buildList {
-            addPackageLaunchIntent(pm, "com.google.android.deskclock")
-            addPackageLaunchIntent(pm, "com.android.deskclock")
-            addPackageLaunchIntent(pm, "com.sec.android.app.clockpackage")
-            add(Intent(AlarmClock.ACTION_SHOW_ALARMS))
+        val candidates = sequence {
+            yieldPackageLaunchIntent(pm, "com.google.android.deskclock")
+            yieldPackageLaunchIntent(pm, "com.android.deskclock")
+            yieldPackageLaunchIntent(pm, "com.sec.android.app.clockpackage")
+            yield(Intent(AlarmClock.ACTION_SHOW_ALARMS))
         }
         return launchCandidates(context, candidates, launchOptions)
     }
 
     fun launchNewMessage(context: Context): Boolean {
-        val candidates = listOf(
+        val candidates = sequenceOf(
             Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", "", null)),
             Intent(Intent.ACTION_VIEW, Uri.fromParts("sms", "", null))
-        ) + buildCandidateIntents(context, LauncherApp.TEXT_MESSAGES)
+        ) + candidateIntentsSequence(context, LauncherApp.TEXT_MESSAGES)
         return launchCandidates(context, candidates, null)
     }
 
     fun launchDialKeypad(context: Context): Boolean {
-        val candidates = listOf(
+        val candidates = sequenceOf(
             Intent(Intent.ACTION_DIAL)
-        ) + buildCandidateIntents(context, LauncherApp.PHONE)
+        ) + candidateIntentsSequence(context, LauncherApp.PHONE)
         return launchCandidates(context, candidates, null)
     }
 
@@ -102,10 +101,10 @@ object AppLauncher {
         val insert = Intent(ContactsContract.Intents.Insert.ACTION).apply {
             type = ContactsContract.RawContacts.CONTENT_TYPE
         }
-        val candidates = listOf(
+        val candidates = sequenceOf(
             insert,
             Intent(Intent.ACTION_INSERT, ContactsContract.Contacts.CONTENT_URI)
-        ) + buildCandidateIntents(context, LauncherApp.CONTACTS)
+        ) + candidateIntentsSequence(context, LauncherApp.CONTACTS)
         return launchCandidates(context, candidates, null)
     }
 
@@ -115,41 +114,47 @@ object AppLauncher {
         } else {
             "geo:0,0?q=${Uri.encode(query)}".toUri()
         }
-        val candidates = listOf(
+        val candidates = sequenceOf(
             Intent(Intent.ACTION_VIEW, uri).setPackage("com.google.android.apps.maps"),
             Intent(Intent.ACTION_VIEW, uri)
-        ) + buildCandidateIntents(context, LauncherApp.MAPS)
+        ) + candidateIntentsSequence(context, LauncherApp.MAPS)
         return launchCandidates(context, candidates, null)
     }
 
     fun launchVideoCamera(context: Context): Boolean {
-        val candidates = listOf(
+        val candidates = sequenceOf(
             Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA)
-        ) + buildCandidateIntents(context, LauncherApp.CAMERA)
+        ) + candidateIntentsSequence(context, LauncherApp.CAMERA)
         return launchCandidates(context, candidates, null)
     }
 
     fun launchNewCalendarEvent(context: Context): Boolean {
-        val candidates = listOf(
+        val candidates = sequenceOf(
             Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
                 .setPackage("com.google.android.calendar"),
             Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
-        ) + buildCandidateIntents(context, LauncherApp.CALENDAR)
+        ) + candidateIntentsSequence(context, LauncherApp.CALENDAR)
         return launchCandidates(context, candidates, null)
     }
 
     fun launchCalendarToday(context: Context): Boolean {
         val todayUri = CalendarContract.CONTENT_URI.buildUpon().appendPath("time").build()
-        val candidates = listOf(
+        val candidates = sequenceOf(
             Intent(Intent.ACTION_VIEW, todayUri).setPackage("com.google.android.calendar"),
             Intent(Intent.ACTION_VIEW, todayUri)
-        ) + buildCandidateIntents(context, LauncherApp.CALENDAR)
+        ) + candidateIntentsSequence(context, LauncherApp.CALENDAR)
         return launchCandidates(context, candidates, null)
     }
 
     internal fun launchCandidates(
         context: Context,
         candidates: List<Intent>,
+        launchOptions: Bundle?
+    ): Boolean = launchCandidates(context, candidates.asSequence(), launchOptions)
+
+    internal fun launchCandidates(
+        context: Context,
+        candidates: Sequence<Intent>,
         launchOptions: Bundle?
     ): Boolean {
         for (intent in candidates) {
@@ -181,81 +186,84 @@ object AppLauncher {
         }
     }
 
-    private fun MutableList<Intent>.addPackageLaunchIntent(
+    private suspend fun SequenceScope<Intent>.yieldPackageLaunchIntent(
         pm: PackageManager,
         packageName: String?
     ) {
         if (packageName.isNullOrBlank()) return
         runCatching { pm.getLaunchIntentForPackage(packageName) }
             .getOrNull()
-            ?.let(::add)
+            ?.let { yield(it) }
     }
 
-    internal fun buildCandidateIntents(context: Context, app: LauncherApp): List<Intent> {
+    internal fun buildCandidateIntents(context: Context, app: LauncherApp): List<Intent> =
+        candidateIntentsSequence(context, app).toList()
+
+    private fun candidateIntentsSequence(context: Context, app: LauncherApp): Sequence<Intent> {
         val pm = context.packageManager
         return when (app) {
-            LauncherApp.TEXT_MESSAGES -> buildList {
+            LauncherApp.TEXT_MESSAGES -> sequence {
                 val defaultSms = runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull()
-                addPackageLaunchIntent(pm, defaultSms)
-                add(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MESSAGING))
-                addPackageLaunchIntent(pm, "com.google.android.apps.messaging")
-                addPackageLaunchIntent(pm, "com.android.mms")
-                add(Intent(Intent.ACTION_VIEW, "sms:".toUri()))
+                yieldPackageLaunchIntent(pm, defaultSms)
+                yield(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MESSAGING))
+                yieldPackageLaunchIntent(pm, "com.google.android.apps.messaging")
+                yieldPackageLaunchIntent(pm, "com.android.mms")
+                yield(Intent(Intent.ACTION_VIEW, "sms:".toUri()))
             }
 
-            LauncherApp.MAPS -> buildList {
-                add(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MAPS))
-                addPackageLaunchIntent(pm, "com.google.android.apps.maps")
-                add(Intent(Intent.ACTION_VIEW, "geo:0,0".toUri()))
+            LauncherApp.MAPS -> sequence {
+                yield(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MAPS))
+                yieldPackageLaunchIntent(pm, "com.google.android.apps.maps")
+                yield(Intent(Intent.ACTION_VIEW, "geo:0,0".toUri()))
             }
 
-            LauncherApp.PHONE -> buildList {
+            LauncherApp.PHONE -> sequence {
                 val defaultDialer = runCatching {
                     context.getSystemService(TelecomManager::class.java)?.defaultDialerPackage
                 }.getOrNull()
-                addPackageLaunchIntent(pm, defaultDialer)
-                addPackageLaunchIntent(pm, "com.google.android.dialer")
-                addPackageLaunchIntent(pm, "com.android.dialer")
-                add(Intent(Intent.ACTION_DIAL))
+                yieldPackageLaunchIntent(pm, defaultDialer)
+                yieldPackageLaunchIntent(pm, "com.google.android.dialer")
+                yieldPackageLaunchIntent(pm, "com.android.dialer")
+                yield(Intent(Intent.ACTION_DIAL))
             }
 
-            LauncherApp.CONTACTS -> buildList {
-                addPackageLaunchIntent(pm, "com.google.android.contacts")
-                add(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CONTACTS))
-                addPackageLaunchIntent(pm, "com.android.contacts")
-                addPackageLaunchIntent(pm, "com.samsung.android.app.contacts")
-                add(Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI))
+            LauncherApp.CONTACTS -> sequence {
+                yieldPackageLaunchIntent(pm, "com.google.android.contacts")
+                yield(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CONTACTS))
+                yieldPackageLaunchIntent(pm, "com.android.contacts")
+                yieldPackageLaunchIntent(pm, "com.samsung.android.app.contacts")
+                yield(Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI))
             }
 
-            LauncherApp.CALCULATOR -> buildList {
-                add(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALCULATOR))
-                addPackageLaunchIntent(pm, "com.google.android.calculator")
-                addPackageLaunchIntent(pm, "com.android.calculator2")
-                addPackageLaunchIntent(pm, "com.sec.android.app.popupcalculator")
+            LauncherApp.CALCULATOR -> sequence {
+                yield(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALCULATOR))
+                yieldPackageLaunchIntent(pm, "com.google.android.calculator")
+                yieldPackageLaunchIntent(pm, "com.android.calculator2")
+                yieldPackageLaunchIntent(pm, "com.sec.android.app.popupcalculator")
             }
 
-            LauncherApp.CAMERA -> buildList {
-                add(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
-                addPackageLaunchIntent(pm, "com.google.android.GoogleCamera")
-                addPackageLaunchIntent(pm, "com.android.camera2")
-                addPackageLaunchIntent(pm, "com.android.camera")
-                addPackageLaunchIntent(pm, "com.sec.android.app.camera")
+            LauncherApp.CAMERA -> sequence {
+                yield(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
+                yieldPackageLaunchIntent(pm, "com.google.android.GoogleCamera")
+                yieldPackageLaunchIntent(pm, "com.android.camera2")
+                yieldPackageLaunchIntent(pm, "com.android.camera")
+                yieldPackageLaunchIntent(pm, "com.sec.android.app.camera")
             }
 
-            LauncherApp.PHOTOS -> buildList {
-                add(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY))
-                addPackageLaunchIntent(pm, "com.google.android.apps.photos")
-                addPackageLaunchIntent(pm, "com.android.gallery3d")
-                addPackageLaunchIntent(pm, "com.sec.android.gallery3d")
-                add(Intent(Intent.ACTION_VIEW).apply { type = "image/*" })
+            LauncherApp.PHOTOS -> sequence {
+                yield(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY))
+                yieldPackageLaunchIntent(pm, "com.google.android.apps.photos")
+                yieldPackageLaunchIntent(pm, "com.android.gallery3d")
+                yieldPackageLaunchIntent(pm, "com.sec.android.gallery3d")
+                yield(Intent(Intent.ACTION_VIEW).apply { type = "image/*" })
             }
 
-            LauncherApp.CALENDAR -> buildList {
-                addPackageLaunchIntent(pm, "com.google.android.calendar")
-                add(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR))
-                addPackageLaunchIntent(pm, "com.android.calendar")
-                addPackageLaunchIntent(pm, "com.samsung.android.calendar")
-                add(
+            LauncherApp.CALENDAR -> sequence {
+                yieldPackageLaunchIntent(pm, "com.google.android.calendar")
+                yield(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR))
+                yieldPackageLaunchIntent(pm, "com.android.calendar")
+                yieldPackageLaunchIntent(pm, "com.samsung.android.calendar")
+                yield(
                     Intent(
                         Intent.ACTION_VIEW,
                         CalendarContract.CONTENT_URI.buildUpon().appendPath("time").build()
@@ -263,17 +271,17 @@ object AppLauncher {
                 )
             }
 
-            LauncherApp.WEATHER -> buildList {
+            LauncherApp.WEATHER -> sequence {
                 // Prioritize Environment Canada's official free WeatherCAN app.
-                addPackageLaunchIntent(pm, "ca.gc.ec.weather_app_android.ops")
+                yieldPackageLaunchIntent(pm, "ca.gc.ec.weather_app_android.ops")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    add(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_WEATHER))
+                    yield(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_WEATHER))
                 }
-                addPackageLaunchIntent(pm, "com.google.android.apps.weather")
-                addPackageLaunchIntent(pm, "com.motorola.timeweatherwidget")
-                addPackageLaunchIntent(pm, "com.motorola.appforecast")
-                addPackageLaunchIntent(pm, "org.breezyweather")
-                addPackageLaunchIntent(pm, "com.accuweather.android")
+                yieldPackageLaunchIntent(pm, "com.google.android.apps.weather")
+                yieldPackageLaunchIntent(pm, "com.motorola.timeweatherwidget")
+                yieldPackageLaunchIntent(pm, "com.motorola.appforecast")
+                yieldPackageLaunchIntent(pm, "org.breezyweather")
+                yieldPackageLaunchIntent(pm, "com.accuweather.android")
             }
         }
     }

@@ -24,6 +24,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -175,7 +176,7 @@ private fun ContactWidgetActionButton(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    val pressProgress by animateFloatAsState(
+    val pressState = animateFloatAsState(
         targetValue = if (isPressed) 1f else 0f,
         animationSpec = if (reducedMotion) {
             tween(durationMillis = 0)
@@ -187,18 +188,17 @@ private fun ContactWidgetActionButton(
 
     val bgColor = MaterialTheme.colorScheme.background
     val fgColor = MaterialTheme.colorScheme.onBackground
-    val iconTint = lerp(fgColor, bgColor, pressProgress)
 
     Box(
         modifier = modifier
             .size(40.dp)
             .graphicsLayer {
-                val s = 1f - 0.10f * pressProgress
+                val s = 1f - 0.10f * pressState.value
                 scaleX = s
                 scaleY = s
             }
             .drawBehind {
-                drawRect(color = lerp(bgColor, fgColor, pressProgress))
+                drawRect(color = lerp(bgColor, fgColor, pressState.value))
             }
             .border(
                 width = 1.dp,
@@ -214,11 +214,28 @@ private fun ContactWidgetActionButton(
             .padding(9.dp),
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(id = iconRes),
+        ContactActionIcon(
+            iconRes = iconRes,
             contentDescription = contentDescription,
-            colorFilter = ColorFilter.tint(iconTint),
-            modifier = Modifier.fillMaxSize()
+            fgColor = fgColor,
+            bgColor = bgColor,
+            pressState = pressState
         )
     }
+}
+
+@Composable
+private fun ContactActionIcon(
+    iconRes: Int,
+    contentDescription: String,
+    fgColor: androidx.compose.ui.graphics.Color,
+    bgColor: androidx.compose.ui.graphics.Color,
+    pressState: State<Float>
+) {
+    Image(
+        painter = painterResource(id = iconRes),
+        contentDescription = contentDescription,
+        colorFilter = ColorFilter.tint(lerp(fgColor, bgColor, pressState.value)),
+        modifier = Modifier.fillMaxSize()
+    )
 }

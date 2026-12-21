@@ -28,15 +28,20 @@ class MainActivity : ComponentActivity() {
         val initialSystemDark =
             (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
-        applySystemBars(initialSettings.resolveDarkTheme(initialSystemDark))
+        val initialEffectiveDark = initialSettings.resolveDarkTheme(initialSystemDark)
+        applySystemBars(initialEffectiveDark)
 
         setContent {
             var settings by remember { mutableStateOf(initialSettings) }
             val systemDark = isSystemInDarkTheme()
             val effectiveDark = settings.resolveDarkTheme(systemDark)
+            val lastAppliedDark = remember { booleanArrayOf(initialEffectiveDark) }
 
             DisposableEffect(effectiveDark) {
-                applySystemBars(effectiveDark)
+                if (lastAppliedDark[0] != effectiveDark) {
+                    lastAppliedDark[0] = effectiveDark
+                    applySystemBars(effectiveDark)
+                }
                 onDispose {}
             }
 

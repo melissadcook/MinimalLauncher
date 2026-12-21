@@ -410,6 +410,7 @@ object WeatherRepository {
 
         val fresh = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             requestCurrentLocationApi30(context, locationManager)
+                ?.takeIf { isValidCoordinates(it.latitude, it.longitude) }
         } else {
             null
         }
@@ -424,6 +425,14 @@ object WeatherRepository {
         } else {
             fallback
         }
+    }
+
+    internal fun isValidCoordinates(latitude: Double, longitude: Double): Boolean {
+        if (!latitude.isFinite() || !longitude.isFinite()) return false
+        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return false
+        // Reject uninitialized (0, 0) Null Island fixes returned by cold budget GPS/network providers.
+        if (abs(latitude) < 0.0001 && abs(longitude) < 0.0001) return false
+        return true
     }
 
     private fun isProviderEnabledSafe(locationManager: LocationManager, provider: String): Boolean {
@@ -453,8 +462,7 @@ object WeatherRepository {
                 }
             }.getOrNull()
             if (loc != null &&
-                loc.latitude.isFinite() &&
-                loc.longitude.isFinite() &&
+                isValidCoordinates(loc.latitude, loc.longitude) &&
                 (best == null || loc.time > best.time)
             ) {
                 best = loc

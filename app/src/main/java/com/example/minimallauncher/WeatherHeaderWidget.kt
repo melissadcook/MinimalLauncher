@@ -2,7 +2,6 @@ package com.example.minimallauncher
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -40,11 +39,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -63,14 +60,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun WeatherHeaderWidget(
     weatherState: WeatherUiState,
     reducedMotion: Boolean,
-    entranceTrigger: Int,
+    animatePulse: Boolean,
+    entranceProgressProvider: () -> Float,
     formatTemperature: (Int) -> String,
     onClick: (Rect?) -> Unit,
     onLongClick: () -> Unit,
@@ -82,32 +79,7 @@ internal fun WeatherHeaderWidget(
     val isPressed by interactionSource.collectIsPressedAsState()
     val widgetBounds = remember { BoundsRef() }
 
-    val entranceProgress = remember { Animatable(1f) }
-    val accentSweep = remember { Animatable(1f) }
-
-    LaunchedEffect(entranceTrigger) {
-        if (entranceTrigger == 0) {
-            entranceProgress.snapTo(1f)
-            accentSweep.snapTo(1f)
-        } else {
-            entranceProgress.snapTo(0f)
-            accentSweep.snapTo(0.2f)
-            launch {
-                entranceProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 160, easing = ExpoOutEasing)
-                )
-            }
-            launch {
-                accentSweep.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 220, easing = ExpoOutEasing)
-                )
-            }
-        }
-    }
-
-    val pressProgress by animateFloatAsState(
+    val pressState = animateFloatAsState(
         targetValue = if (isPressed) 1f else 0f,
         animationSpec = if (reducedMotion) {
             tween(durationMillis = 0)
@@ -120,14 +92,13 @@ internal fun WeatherHeaderWidget(
     val bgColor = MaterialTheme.colorScheme.background
     val fgColor = MaterialTheme.colorScheme.onBackground
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val iconColor = lerp(fgColor, bgColor, pressProgress)
 
     val snapshot = (weatherState as? WeatherUiState.Ready)?.snapshot
     val isRefreshing = (weatherState as? WeatherUiState.Ready)?.isRefreshing == true ||
         weatherState is WeatherUiState.Loading
-    val refreshPulseAlpha = if (isRefreshing && !reducedMotion && entranceTrigger > 0) {
+    val pulseAlphaState = if (isRefreshing && !reducedMotion && animatePulse) {
         val pulse = rememberInfiniteTransition(label = "weatherRefreshPulse")
-        val animated by pulse.animateFloat(
+        pulse.animateFloat(
             initialValue = 1f,
             targetValue = 0.35f,
             animationSpec = infiniteRepeatable(
@@ -136,9 +107,8 @@ internal fun WeatherHeaderWidget(
             ),
             label = "weatherPulseAlpha"
         )
-        animated
     } else {
-        1f
+        null
     }
     val tempLabel = snapshot?.let { formatTemperature(it.temperatureC) } ?: "--°"
     val iconRes = snapshot?.conditionType?.iconRes ?: R.drawable.ic_boring_weather
@@ -197,7 +167,7 @@ internal fun WeatherHeaderWidget(
                 widgetBounds.value = coords.boundsInRoot()
             }
             .graphicsLayer {
-                val p = entranceProgress.value
+                val p = entranceProgressProvider()
                 alpha = 0.85f + 0.15f * p
                 translationY = (1f - p) * slideOffsetPx
             }
@@ -217,13 +187,13 @@ internal fun WeatherHeaderWidget(
                 modifier = Modifier
                     .size(30.dp)
                     .graphicsLayer {
-                        val s = 1f - 0.08f * pressProgress
+                        val s = 1f - 0.08f * pressState.value
                         scaleX = s
                         scaleY = s
-                        alpha = refreshPulseAlpha
+                        alpha = pulseAlphaState?.value ?: 1f
                     }
                     .drawBehind {
-                        drawRect(color = lerp(bgColor, fgColor, pressProgress))
+                        drawRect(color = lerp(bgColor, fgColor, pressState.value))
                     }
                     .border(
                         width = 1.dp,
@@ -233,11 +203,11 @@ internal fun WeatherHeaderWidget(
                     .padding(5.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Image(
-                    painter = painterResource(id = iconRes),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(iconColor),
-                    modifier = Modifier.fillMaxSize()
+                WeatherIconImage(
+                    iconRes = iconRes,
+                    fgColor = fgColor,
+                    bgColor = bgColor,
+                    pressState = pressState
                 )
             }
 
@@ -308,11 +278,26 @@ internal fun WeatherHeaderWidget(
                     .width(28.dp)
                     .height(1.5.dp)
                     .graphicsLayer {
-                        scaleX = accentSweep.value
+                        scaleX = 0.2f + 0.8f * entranceProgressProvider()
                         transformOrigin = TransformOrigin(1f, 0.5f)
                     }
                     .background(fgColor)
             )
         }
     }
+}
+
+@Composable
+private fun WeatherIconImage(
+    iconRes: Int,
+    fgColor: androidx.compose.ui.graphics.Color,
+    bgColor: androidx.compose.ui.graphics.Color,
+    pressState: State<Float>
+) {
+    Image(
+        painter = painterResource(id = iconRes),
+        contentDescription = null,
+        colorFilter = ColorFilter.tint(lerp(fgColor, bgColor, pressState.value)),
+        modifier = Modifier.fillMaxSize()
+    )
 }

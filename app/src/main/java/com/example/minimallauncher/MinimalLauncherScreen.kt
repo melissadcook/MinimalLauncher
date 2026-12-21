@@ -68,9 +68,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +91,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -114,8 +117,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.minimallauncher.ui.theme.MinimalLauncherTheme
+import java.time.ZoneId
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -169,6 +175,9 @@ fun MinimalLauncherScreen(
     var systemReducedMotion by remember {
         mutableStateOf(LauncherSettingsRepository.isSystemReducedMotion(context))
     }
+    var isScreenResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
     var hasAutoPrompted by rememberSaveable { mutableStateOf(false) }
     var manualPromptStartedAt by remember { mutableLongStateOf(0L) }
     var lastLaunchElapsedMs by remember { mutableLongStateOf(0L) }
@@ -177,8 +186,7 @@ fun MinimalLauncherScreen(
     var shakeCounter by remember { mutableIntStateOf(0) }
     var shakeEvent by remember { mutableStateOf<Pair<LauncherApp, Int>?>(null) }
 
-    var weatherCheckTrigger by remember { mutableIntStateOf(0) }
-    var pendingForceWeatherRefresh by remember { mutableStateOf(false) }
+    val weatherRefreshChannel = remember { Channel<Boolean>(Channel.CONFLATED) }
     var lastFetchFailed by remember { mutableStateOf(false) }
     var lastFailedAtElapsedMs by remember { mutableLongStateOf(0L) }
     var weatherState by remember {
@@ -218,11 +226,14 @@ fun MinimalLauncherScreen(
         }
     }
 
-    val requestForceWeatherRefresh: () -> Unit = remember {
+    val requestWeatherCheck: () -> Unit = remember(weatherRefreshChannel) {
+        { weatherRefreshChannel.trySend(false) }
+    }
+
+    val requestForceWeatherRefresh: () -> Unit = remember(weatherRefreshChannel) {
         {
-            pendingForceWeatherRefresh = true
             lastFailedAtElapsedMs = 0L
-            weatherCheckTrigger += 1
+            weatherRefreshChannel.trySend(true)
         }
     }
 
@@ -358,6 +369,8 @@ fun MinimalLauncherScreen(
                 runCatching { context.startActivity(DefaultHomeManager.createHomeSettingsIntent()) }
             } catch (_: IllegalStateException) {
                 manualPromptStartedAt = 0L
+            } catch (_: RuntimeException) {
+                manualPromptStartedAt = 0L
             }
         }
     }
@@ -463,34 +476,44 @@ fun MinimalLauncherScreen(
     DisposableEffect(context, lifecycleOwner) {
         var pausedAtElapsedMs = 0L
         var wasStopped = false
+        var hasCompletedInitialResume = false
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
+                    isScreenResumed = false
                     pausedAtElapsedMs = SystemClock.elapsedRealtime()
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    isScreenResumed = false
                     wasStopped = true
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    val now = SystemClock.elapsedRealtime()
-                    val awayDuration = if (pausedAtElapsedMs > 0L) now - pausedAtElapsedMs else Long.MAX_VALUE
-                    isDefaultHome = DefaultHomeManager.isDefaultHome(context)
-                    systemReducedMotion = LauncherSettingsRepository.isSystemReducedMotion(context)
+                    isScreenResumed = true
                     launchingApp = null
 
-                    if (wasStopped) {
-                        wasStopped = false
-                        if (scrollState.value > 0) {
-                            coroutineScope.launch { scrollState.scrollTo(0) }
+                    if (hasCompletedInitialResume) {
+                        val now = SystemClock.elapsedRealtime()
+                        val awayDuration = if (pausedAtElapsedMs > 0L) now - pausedAtElapsedMs else 0L
+                        isDefaultHome = DefaultHomeManager.isDefaultHome(context)
+                        systemReducedMotion = LauncherSettingsRepository.isSystemReducedMotion(context)
+
+                        if (wasStopped) {
+                            wasStopped = false
+                            if (scrollState.value > 0) {
+                                coroutineScope.launch { scrollState.scrollTo(0) }
+                            }
                         }
+
+                        if (awayDuration >= RESUME_ANIMATION_THRESHOLD_MS) {
+                            entranceTrigger += 1
+                        }
+                    } else {
+                        hasCompletedInitialResume = true
                     }
 
-                    if (awayDuration >= RESUME_ANIMATION_THRESHOLD_MS) {
-                        entranceTrigger += 1
-                    }
                     if (currentShowWeather) {
-                        weatherCheckTrigger += 1
+                        requestWeatherCheck()
                     }
                 }
                 else -> Unit
@@ -516,7 +539,7 @@ fun MinimalLauncherScreen(
                 if (!disposed &&
                     lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
                 ) {
-                    weatherCheckTrigger += 1
+                    requestWeatherCheck()
                 }
             }
         }
@@ -549,7 +572,7 @@ fun MinimalLauncherScreen(
                         WeatherRepository.isStale((currentWeatherState as? WeatherUiState.Ready)?.snapshot)
                     ) {
                         lastFailedAtElapsedMs = 0L
-                        weatherCheckTrigger += 1
+                        requestWeatherCheck()
                     }
                 }
             }
@@ -583,7 +606,7 @@ fun MinimalLauncherScreen(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 delay(WeatherRepository.STALE_MS)
-                weatherCheckTrigger += 1
+                requestWeatherCheck()
             }
         }
     }
@@ -608,47 +631,46 @@ fun MinimalLauncherScreen(
         }
     }
 
-    LaunchedEffect(settings.showWeatherWidget, weatherCheckTrigger) {
+    LaunchedEffect(settings.showWeatherWidget) {
         if (!settings.showWeatherWidget) return@LaunchedEffect
+        requestWeatherCheck()
+        for (forceRefresh in weatherRefreshChannel) {
+            val currentCached = (weatherState as? WeatherUiState.Ready)?.snapshot
+                ?: WeatherRepository.loadCached(context)
 
-        val currentCached = (weatherState as? WeatherUiState.Ready)?.snapshot
-            ?: WeatherRepository.loadCached(context)
-        val forceRefresh = pendingForceWeatherRefresh
-
-        if (!forceRefresh) {
-            if (!lastFetchFailed && currentCached != null && !WeatherRepository.isStale(currentCached)) {
-                weatherState = WeatherUiState.Ready(currentCached, isRefreshing = false)
-                return@LaunchedEffect
+            if (!forceRefresh) {
+                if (!lastFetchFailed && currentCached != null && !WeatherRepository.isStale(currentCached)) {
+                    weatherState = WeatherUiState.Ready(currentCached, isRefreshing = false)
+                    continue
+                }
+                val nowElapsed = SystemClock.elapsedRealtime()
+                if (lastFetchFailed &&
+                    lastFailedAtElapsedMs > 0L &&
+                    nowElapsed - lastFailedAtElapsedMs < WeatherRepository.FAILURE_RETRY_COOLDOWN_MS
+                ) {
+                    continue
+                }
             }
-            val nowElapsed = SystemClock.elapsedRealtime()
-            if (lastFetchFailed &&
-                lastFailedAtElapsedMs > 0L &&
-                nowElapsed - lastFailedAtElapsedMs < WeatherRepository.FAILURE_RETRY_COOLDOWN_MS
-            ) {
-                return@LaunchedEffect
-            }
-        }
 
-        weatherState = if (currentCached != null) {
-            WeatherUiState.Ready(currentCached, isRefreshing = true)
-        } else {
-            WeatherUiState.Loading
-        }
-
-        val fresh = WeatherRepository.fetchLiveWeather(context)
-        pendingForceWeatherRefresh = false
-
-        if (fresh != null) {
-            lastFetchFailed = false
-            lastFailedAtElapsedMs = 0L
-            weatherState = WeatherUiState.Ready(fresh, isRefreshing = false)
-        } else {
-            lastFetchFailed = true
-            lastFailedAtElapsedMs = SystemClock.elapsedRealtime()
             weatherState = if (currentCached != null) {
-                WeatherUiState.Ready(currentCached, isRefreshing = false)
+                WeatherUiState.Ready(currentCached, isRefreshing = true)
             } else {
-                WeatherUiState.Unavailable
+                WeatherUiState.Loading
+            }
+
+            val fresh = WeatherRepository.fetchLiveWeather(context)
+            if (fresh != null) {
+                lastFetchFailed = false
+                lastFailedAtElapsedMs = 0L
+                weatherState = WeatherUiState.Ready(fresh, isRefreshing = false)
+            } else {
+                lastFetchFailed = true
+                lastFailedAtElapsedMs = SystemClock.elapsedRealtime()
+                weatherState = if (currentCached != null) {
+                    WeatherUiState.Ready(currentCached, isRefreshing = false)
+                } else {
+                    WeatherUiState.Unavailable
+                }
             }
         }
     }
@@ -658,11 +680,12 @@ fun MinimalLauncherScreen(
     MinimalLauncherContent(
         timeText = "",
         dateText = "",
-        clockSlot = { slotModifier ->
+        clockSlot = { slotModifier, progressProvider ->
             LiveClockHeaderSlot(
                 settings = settings,
                 reducedMotion = effectiveReducedMotion,
-                entranceTrigger = effectiveEntranceTrigger,
+                isResumed = isScreenResumed,
+                entranceProgressProvider = progressProvider,
                 onClick = onClockClick,
                 onLongClick = onOpenCustomize,
                 modifier = slotModifier
@@ -675,6 +698,7 @@ fun MinimalLauncherScreen(
         },
         clockSize = settings.clockSize,
         reducedMotion = effectiveReducedMotion,
+        animateLiveIndicators = isScreenResumed,
         apps = visibleApps,
         formatAppLabel = formatAppLabel,
         iconStyle = settings.iconStyle,
@@ -849,14 +873,27 @@ fun MinimalLauncherScreen(
                     contactPickerLauncher.launch(pickIntent)
                 } catch (_: ActivityNotFoundException) {
                     showSnackbar(
-                        resources.getString(R.string.speed_dial_contact_unavailable, "Contacts")
+                        resources.getString(
+                            R.string.speed_dial_contact_unavailable,
+                            resources.getString(R.string.app_contacts)
+                        )
                     )
                 } catch (_: SecurityException) {
                     showSnackbar(
-                        resources.getString(R.string.speed_dial_contact_unavailable, "Contacts")
+                        resources.getString(
+                            R.string.speed_dial_contact_unavailable,
+                            resources.getString(R.string.app_contacts)
+                        )
                     )
                 } catch (_: IllegalStateException) {
                     // Activity launcher not in a launchable state.
+                } catch (_: RuntimeException) {
+                    showSnackbar(
+                        resources.getString(
+                            R.string.speed_dial_contact_unavailable,
+                            resources.getString(R.string.app_contacts)
+                        )
+                    )
                 }
             },
             onAddManualContact = { name, phone ->
@@ -902,7 +939,8 @@ fun MinimalLauncherScreen(
 private fun LiveClockHeaderSlot(
     settings: LauncherSettings,
     reducedMotion: Boolean,
-    entranceTrigger: Int,
+    isResumed: Boolean,
+    entranceProgressProvider: () -> Float,
     onClick: (Rect?) -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -910,9 +948,13 @@ private fun LiveClockHeaderSlot(
     val resources = LocalResources.current
     val systemClock = rememberSystemClockState(showSeconds = settings.showClockSeconds)
     val effective24Hour = settings.resolve24HourFormat(systemClock.is24HourFormat)
+    val activeZoneId = remember(systemClock.timeZoneId) {
+        runCatching { ZoneId.of(systemClock.timeZoneId) }.getOrElse { ZoneId.systemDefault() }
+    }
     val clockDisplay = remember(
         systemClock,
         effective24Hour,
+        activeZoneId,
         settings.showClockSeconds,
         settings.showAmPm,
         settings.dateStyle
@@ -922,15 +964,20 @@ private fun LiveClockHeaderSlot(
             use24Hour = effective24Hour,
             showSeconds = settings.showClockSeconds,
             showAmPm = settings.showAmPm,
-            dateStyle = settings.dateStyle
+            dateStyle = settings.dateStyle,
+            zoneId = activeZoneId
         )
     }
     val nextAlarmMillis = rememberNextAlarmMillis(enabled = settings.showNextAlarm)
-    val nextAlarmText = remember(nextAlarmMillis, effective24Hour, resources) {
+    val nextAlarmText = remember(nextAlarmMillis, effective24Hour, activeZoneId, resources) {
         nextAlarmMillis?.let { millis ->
             resources.getString(
                 R.string.next_alarm_label,
-                formatNextAlarmText(triggerMillis = millis, use24Hour = effective24Hour)
+                formatNextAlarmText(
+                    triggerMillis = millis,
+                    use24Hour = effective24Hour,
+                    zoneId = activeZoneId
+                )
             )
         }
     }
@@ -941,9 +988,9 @@ private fun LiveClockHeaderSlot(
         amPmText = clockDisplay.amPmText,
         alarmText = nextAlarmText,
         clockSize = settings.clockSize,
-        animateColon = !reducedMotion && !settings.showClockSeconds && entranceTrigger > 0,
+        animateColon = isResumed && !reducedMotion && !settings.showClockSeconds,
         reducedMotion = reducedMotion,
-        entranceTrigger = entranceTrigger,
+        entranceProgressProvider = entranceProgressProvider,
         modifier = modifier,
         onClick = onClick,
         onLongClick = onLongClick
@@ -993,11 +1040,12 @@ fun MinimalLauncherContent(
     modifier: Modifier = Modifier,
     amPmText: String? = null,
     alarmText: String? = null,
-    clockSlot: (@Composable (Modifier) -> Unit)? = null,
+    clockSlot: (@Composable (Modifier, () -> Float) -> Unit)? = null,
     batterySlot: (@Composable () -> Unit)? = null,
     clockSize: ClockSizePreference = ClockSizePreference.NORMAL,
     animateClockColon: Boolean = false,
     reducedMotion: Boolean = false,
+    animateLiveIndicators: Boolean = false,
     formatAppLabel: (LauncherApp, String) -> String = { _, defaultLabel -> defaultLabel },
     iconStyle: IconStylePreference = IconStylePreference.BOXED,
     appLayout: AppLayoutPreference = AppLayoutPreference.LIST,
@@ -1044,10 +1092,19 @@ fun MinimalLauncherContent(
     val currentThresholdHaptic by rememberUpdatedState(onSwipeThresholdCrossed)
     val hasHorizontalSwipe = onSwipeLeft != null || onSwipeRight != null
 
-    val swipeDragAnim = remember { Animatable(0f) }
+    val swipeDragPx = remember { mutableFloatStateOf(0f) }
+    val swipeResetJob = remember { arrayOfNulls<Job>(1) }
     val swipeScope = rememberCoroutineScope()
 
-    // Single master Animatable driving dividers, contacts, and all app rows in 1 coroutine.
+    // Reset horizontal swipe preview if screen is backgrounded mid-drag (e.g., incoming call).
+    LaunchedEffect(animateLiveIndicators) {
+        if (!animateLiveIndicators && swipeDragPx.floatValue != 0f) {
+            swipeResetJob[0]?.cancel()
+            swipeDragPx.floatValue = 0f
+        }
+    }
+
+    // Single master Animatable driving clock, weather, dividers, contacts, and all app rows in 1 coroutine.
     val homeReturnProgress = remember { Animatable(1f) }
     LaunchedEffect(entranceTrigger) {
         if (entranceTrigger == 0) {
@@ -1074,10 +1131,36 @@ fun MinimalLauncherContent(
     val swipeModifier = if (hasHorizontalSwipe) {
         Modifier.pointerInput(swipeThresholdPx, maxSwipePreviewPx) {
             var rawDragX = 0f
+            var lastEffectiveDrag = 0f
             var crossedThreshold = false
+
+            fun animateSwipeBackToZero() {
+                val startValue = swipeDragPx.floatValue
+                swipeResetJob[0]?.cancel()
+                if (abs(startValue) < 0.5f) {
+                    swipeDragPx.floatValue = 0f
+                    return
+                }
+                swipeResetJob[0] = swipeScope.launch {
+                    val anim = Animatable(startValue)
+                    anim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                    ) {
+                        swipeDragPx.floatValue = value
+                    }
+                    swipeDragPx.floatValue = 0f
+                }
+            }
+
             detectHorizontalDragGestures(
                 onDragStart = {
+                    swipeResetJob[0]?.cancel()
                     rawDragX = 0f
+                    lastEffectiveDrag = 0f
                     crossedThreshold = false
                 },
                 onHorizontalDrag = { _, dragAmount ->
@@ -1087,6 +1170,7 @@ fun MinimalLauncherContent(
                         rawDragX > 0f && currentSwipeRight != null -> rawDragX.coerceAtMost(maxSwipePreviewPx)
                         else -> 0f
                     }
+                    lastEffectiveDrag = effectiveDrag
                     val nowCrossed = abs(effectiveDrag) >= swipeThresholdPx
                     if (nowCrossed && !crossedThreshold) {
                         crossedThreshold = true
@@ -1094,36 +1178,22 @@ fun MinimalLauncherContent(
                     } else if (!nowCrossed && crossedThreshold) {
                         crossedThreshold = false
                     }
-                    swipeScope.launch { swipeDragAnim.snapTo(effectiveDrag) }
+                    swipeDragPx.floatValue = effectiveDrag
                 },
                 onDragCancel = {
                     rawDragX = 0f
+                    lastEffectiveDrag = 0f
                     crossedThreshold = false
-                    swipeScope.launch {
-                        swipeDragAnim.animateTo(
-                            targetValue = 0f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        )
-                    }
+                    animateSwipeBackToZero()
                 },
                 onDragEnd = {
-                    val finalDrag = swipeDragAnim.value
+                    val finalDrag = lastEffectiveDrag
                     val triggeredLeft = finalDrag <= -swipeThresholdPx && currentSwipeLeft != null
                     val triggeredRight = finalDrag >= swipeThresholdPx && currentSwipeRight != null
                     rawDragX = 0f
+                    lastEffectiveDrag = 0f
                     crossedThreshold = false
-                    swipeScope.launch {
-                        swipeDragAnim.animateTo(
-                            targetValue = 0f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        )
-                    }
+                    animateSwipeBackToZero()
                     if (triggeredLeft) {
                         currentSwipeLeft?.invoke()
                     } else if (triggeredRight) {
@@ -1238,7 +1308,7 @@ fun MinimalLauncherContent(
                     verticalAlignment = Alignment.Top
                 ) {
                     if (clockSlot != null) {
-                        clockSlot(Modifier.fillMaxHeight())
+                        clockSlot(Modifier.fillMaxHeight()) { homeReturnProgress.value }
                     } else {
                         ClockHeader(
                             timeText = timeText,
@@ -1248,7 +1318,7 @@ fun MinimalLauncherContent(
                             clockSize = clockSize,
                             animateColon = animateClockColon,
                             reducedMotion = reducedMotion,
-                            entranceTrigger = entranceTrigger,
+                            entranceProgressProvider = { homeReturnProgress.value },
                             modifier = Modifier.fillMaxHeight(),
                             onClick = onClockClick,
                             onLongClick = onOpenCustomize
@@ -1260,7 +1330,8 @@ fun MinimalLauncherContent(
                         WeatherHeaderWidget(
                             weatherState = weatherState,
                             reducedMotion = reducedMotion,
-                            entranceTrigger = entranceTrigger,
+                            animatePulse = animateLiveIndicators,
+                            entranceProgressProvider = { homeReturnProgress.value },
                             formatTemperature = formatTemperature,
                             onClick = onWeatherWidgetClick,
                             onLongClick = onWeatherWidgetLongClick,
@@ -1392,7 +1463,7 @@ fun MinimalLauncherContent(
 
             if (hasHorizontalSwipe) {
                 SwipeEdgeOverlay(
-                    dragPxProvider = { swipeDragAnim.value },
+                    dragPxProvider = { swipeDragPx.floatValue },
                     swipeThresholdPx = swipeThresholdPx,
                     swipeLeftAction = swipeLeftAction,
                     swipeRightAction = swipeRightAction,
@@ -1533,6 +1604,23 @@ private fun SwipeEdgeIndicator(
 }
 
 @Composable
+private fun TintedIconImage(
+    iconRes: Int,
+    contentDescription: String?,
+    fromColor: Color,
+    toColor: Color,
+    progressState: State<Float>,
+    modifier: Modifier = Modifier
+) {
+    Image(
+        painter = painterResource(id = iconRes),
+        contentDescription = contentDescription,
+        colorFilter = ColorFilter.tint(lerp(fromColor, toColor, progressState.value)),
+        modifier = modifier
+    )
+}
+
+@Composable
 private fun FlashlightToggleButton(
     isOn: Boolean,
     reducedMotion: Boolean,
@@ -1542,7 +1630,7 @@ private fun FlashlightToggleButton(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    val activeProgress by animateFloatAsState(
+    val activeState = animateFloatAsState(
         targetValue = if (isOn || isPressed) 1f else 0f,
         animationSpec = if (reducedMotion) {
             tween(durationMillis = 0)
@@ -1551,7 +1639,7 @@ private fun FlashlightToggleButton(
         },
         label = "flashlightActive"
     )
-    val pressScale by animateFloatAsState(
+    val pressScaleState = animateFloatAsState(
         targetValue = if (isPressed) 0.88f else 1f,
         animationSpec = if (reducedMotion) {
             tween(durationMillis = 0)
@@ -1568,8 +1656,6 @@ private fun FlashlightToggleButton(
     val fgColor = MaterialTheme.colorScheme.onBackground
     val outlineColor = MaterialTheme.colorScheme.outline
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val borderColor = lerp(outlineColor, fgColor, activeProgress)
-    val iconTint = lerp(mutedColor, bgColor, activeProgress)
     val description = stringResource(
         id = if (isOn) R.string.flashlight_on else R.string.flashlight_off
     )
@@ -1579,17 +1665,22 @@ private fun FlashlightToggleButton(
         modifier = modifier
             .size(36.dp)
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
+                val s = pressScaleState.value
+                scaleX = s
+                scaleY = s
             }
             .drawBehind {
-                drawRect(color = lerp(bgColor, fgColor, activeProgress))
+                val p = activeState.value
+                drawRect(color = lerp(bgColor, fgColor, p))
+                val strokePx = 1.dp.toPx()
+                val half = strokePx / 2f
+                drawRect(
+                    color = lerp(outlineColor, fgColor, p),
+                    topLeft = Offset(half, half),
+                    size = Size(size.width - strokePx, size.height - strokePx),
+                    style = Stroke(width = strokePx)
+                )
             }
-            .border(
-                width = 1.dp,
-                color = borderColor,
-                shape = RoundedCornerShape(0.dp)
-            )
             .semantics { stateDescription = stateLabel }
             .clickable(
                 interactionSource = interactionSource,
@@ -1600,10 +1691,12 @@ private fun FlashlightToggleButton(
             .padding(7.dp),
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.ic_boring_flashlight),
+        TintedIconImage(
+            iconRes = R.drawable.ic_boring_flashlight,
             contentDescription = description,
-            colorFilter = ColorFilter.tint(iconTint),
+            fromColor = mutedColor,
+            toColor = bgColor,
+            progressState = activeState,
             modifier = Modifier.fillMaxSize()
         )
     }
@@ -1618,7 +1711,7 @@ private fun CustomizeGearButton(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    val pressProgress by animateFloatAsState(
+    val pressState = animateFloatAsState(
         targetValue = if (isPressed) 1f else 0f,
         animationSpec = if (reducedMotion) {
             tween(durationMillis = 0)
@@ -1632,25 +1725,27 @@ private fun CustomizeGearButton(
     val fgColor = MaterialTheme.colorScheme.onBackground
     val outlineColor = MaterialTheme.colorScheme.outline
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val borderColor = lerp(outlineColor, fgColor, pressProgress)
-    val iconTint = lerp(mutedColor, bgColor, pressProgress)
 
     Box(
         modifier = modifier
             .size(36.dp)
             .graphicsLayer {
-                val s = 1f - 0.08f * pressProgress
+                val s = 1f - 0.08f * pressState.value
                 scaleX = s
                 scaleY = s
             }
             .drawBehind {
-                drawRect(color = lerp(bgColor, fgColor, pressProgress))
+                val p = pressState.value
+                drawRect(color = lerp(bgColor, fgColor, p))
+                val strokePx = 1.dp.toPx()
+                val half = strokePx / 2f
+                drawRect(
+                    color = lerp(outlineColor, fgColor, p),
+                    topLeft = Offset(half, half),
+                    size = Size(size.width - strokePx, size.height - strokePx),
+                    style = Stroke(width = strokePx)
+                )
             }
-            .border(
-                width = 1.dp,
-                color = borderColor,
-                shape = RoundedCornerShape(0.dp)
-            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -1660,16 +1755,80 @@ private fun CustomizeGearButton(
             .padding(8.dp),
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.ic_boring_settings),
+        TintedIconImage(
+            iconRes = R.drawable.ic_boring_settings,
             contentDescription = stringResource(id = R.string.customize_button),
-            colorFilter = ColorFilter.tint(iconTint),
+            fromColor = mutedColor,
+            toColor = bgColor,
+            progressState = pressState,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    rotationZ = 45f * pressProgress
+                    rotationZ = 45f * pressState.value
                 }
         )
+    }
+}
+
+@Composable
+private fun AppRowIcon(
+    iconRes: Int,
+    iconStyle: IconStylePreference,
+    fgColor: Color,
+    bgColor: Color,
+    highlightState: State<Float>
+) {
+    when (iconStyle) {
+        IconStylePreference.BOXED -> {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .graphicsLayer {
+                        val s = 1f - 0.08f * highlightState.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .drawBehind {
+                        val h = highlightState.value
+                        if (h > 0.001f) {
+                            drawRect(color = fgColor.copy(alpha = h))
+                        }
+                    }
+                    .border(
+                        width = 1.dp,
+                        color = fgColor,
+                        shape = RoundedCornerShape(0.dp)
+                    )
+                    .padding(9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                TintedIconImage(
+                    iconRes = iconRes,
+                    contentDescription = null,
+                    fromColor = fgColor,
+                    toColor = bgColor,
+                    progressState = highlightState,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        IconStylePreference.PLAIN -> {
+            Image(
+                painter = painterResource(id = iconRes),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(fgColor),
+                modifier = Modifier
+                    .size(24.dp)
+                    .graphicsLayer {
+                        val s = 1f - 0.08f * highlightState.value
+                        scaleX = s
+                        scaleY = s
+                    }
+            )
+        }
+
+        IconStylePreference.TEXT_ONLY -> Unit
     }
 }
 
@@ -1714,7 +1873,7 @@ private fun LauncherAppRow(
         }
     }
 
-    val highlightProgress by animateFloatAsState(
+    val highlightState = animateFloatAsState(
         targetValue = if (isHighlighted) 1f else 0f,
         animationSpec = if (reducedMotion) {
             tween(durationMillis = 0)
@@ -1723,7 +1882,7 @@ private fun LauncherAppRow(
         },
         label = "rowHighlight"
     )
-    val recedeProgress by animateFloatAsState(
+    val recedeState = animateFloatAsState(
         targetValue = if (isReceded) 1f else 0f,
         animationSpec = if (reducedMotion) {
             tween(durationMillis = 0)
@@ -1736,64 +1895,10 @@ private fun LauncherAppRow(
     val fgColor = MaterialTheme.colorScheme.onBackground
     val bgColor = MaterialTheme.colorScheme.background
     val highlightSurface = MaterialTheme.colorScheme.surfaceVariant
-    val iconTintColor = lerp(fgColor, bgColor, highlightProgress)
     val horizontalArrangement = when (alignment) {
         AppAlignmentPreference.LEFT -> Arrangement.spacedBy(18.dp, Alignment.Start)
         AppAlignmentPreference.CENTER -> Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally)
         AppAlignmentPreference.RIGHT -> Arrangement.spacedBy(18.dp, Alignment.End)
-    }
-
-    @Composable
-    fun AppRowIcon() {
-        when (iconStyle) {
-            IconStylePreference.BOXED -> {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .graphicsLayer {
-                            val s = 1f - 0.08f * highlightProgress
-                            scaleX = s
-                            scaleY = s
-                        }
-                        .drawBehind {
-                            if (highlightProgress > 0.001f) {
-                                drawRect(color = fgColor.copy(alpha = highlightProgress))
-                            }
-                        }
-                        .border(
-                            width = 1.dp,
-                            color = fgColor,
-                            shape = RoundedCornerShape(0.dp)
-                        )
-                        .padding(9.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = app.iconRes),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(iconTintColor),
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-
-            IconStylePreference.PLAIN -> {
-                Image(
-                    painter = painterResource(id = app.iconRes),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(fgColor),
-                    modifier = Modifier
-                        .size(24.dp)
-                        .graphicsLayer {
-                            val s = 1f - 0.08f * highlightProgress
-                            scaleX = s
-                            scaleY = s
-                        }
-                )
-            }
-
-            IconStylePreference.TEXT_ONLY -> Unit
-        }
     }
 
     Row(
@@ -1804,8 +1909,9 @@ private fun LauncherAppRow(
             }
             .graphicsLayer {
                 val e = entranceProgressProvider()
-                val rowAlpha = 1f - 0.60f * recedeProgress
-                val rowScale = 1f - 0.012f * recedeProgress
+                val r = recedeState.value
+                val rowAlpha = 1f - 0.60f * r
+                val rowScale = 1f - 0.012f * r
                 alpha = (0.88f + 0.12f * e) * rowAlpha
                 translationY = (1f - e) * slideOffsetPx
                 translationX = with(density) { shakeOffset.value.dp.toPx() }
@@ -1813,10 +1919,11 @@ private fun LauncherAppRow(
                 scaleY = rowScale
             }
             .drawBehind {
-                if (highlightProgress > 0.001f) {
-                    drawRect(color = highlightSurface.copy(alpha = highlightProgress))
+                val h = highlightState.value
+                if (h > 0.001f) {
+                    drawRect(color = highlightSurface.copy(alpha = h))
                     val tickWidth = 2.dp.toPx()
-                    val tickHeight = size.height * 0.56f * highlightProgress
+                    val tickHeight = size.height * 0.56f * h
                     val tickTop = (size.height - tickHeight) / 2f
                     val tickLeft = if (alignment == AppAlignmentPreference.RIGHT) {
                         size.width - tickWidth
@@ -1824,7 +1931,7 @@ private fun LauncherAppRow(
                         0f
                     }
                     drawRect(
-                        color = fgColor.copy(alpha = highlightProgress),
+                        color = fgColor.copy(alpha = h),
                         topLeft = Offset(tickLeft, tickTop),
                         size = Size(tickWidth, tickHeight)
                     )
@@ -1844,7 +1951,13 @@ private fun LauncherAppRow(
     ) {
         when (alignment) {
             AppAlignmentPreference.LEFT -> {
-                AppRowIcon()
+                AppRowIcon(
+                    iconRes = app.iconRes,
+                    iconStyle = iconStyle,
+                    fgColor = fgColor,
+                    bgColor = bgColor,
+                    highlightState = highlightState
+                )
                 Text(
                     text = label,
                     style = MaterialTheme.typography.titleLarge,
@@ -1854,7 +1967,7 @@ private fun LauncherAppRow(
                     modifier = Modifier
                         .weight(1f)
                         .graphicsLayer {
-                            translationX = labelShiftPx * highlightProgress
+                            translationX = labelShiftPx * highlightState.value
                         }
                 )
                 if (showRowArrow) {
@@ -1864,15 +1977,22 @@ private fun LauncherAppRow(
                             .padding(end = 6.dp)
                             .size(16.dp)
                             .graphicsLayer {
-                                alpha = 0.25f + 0.75f * highlightProgress
-                                translationX = arrowShiftPx * highlightProgress
+                                val h = highlightState.value
+                                alpha = 0.25f + 0.75f * h
+                                translationX = arrowShiftPx * h
                             }
                     )
                 }
             }
 
             AppAlignmentPreference.CENTER -> {
-                AppRowIcon()
+                AppRowIcon(
+                    iconRes = app.iconRes,
+                    iconStyle = iconStyle,
+                    fgColor = fgColor,
+                    bgColor = bgColor,
+                    highlightState = highlightState
+                )
                 Text(
                     text = label,
                     style = MaterialTheme.typography.titleLarge,
@@ -1891,8 +2011,9 @@ private fun LauncherAppRow(
                             .padding(start = 6.dp)
                             .size(16.dp)
                             .graphicsLayer {
-                                alpha = 0.25f + 0.75f * highlightProgress
-                                translationX = -arrowShiftPx * highlightProgress
+                                val h = highlightState.value
+                                alpha = 0.25f + 0.75f * h
+                                translationX = -arrowShiftPx * h
                             }
                     )
                 }
@@ -1906,10 +2027,16 @@ private fun LauncherAppRow(
                     modifier = Modifier
                         .weight(1f)
                         .graphicsLayer {
-                            translationX = -labelShiftPx * highlightProgress
+                            translationX = -labelShiftPx * highlightState.value
                         }
                 )
-                AppRowIcon()
+                AppRowIcon(
+                    iconRes = app.iconRes,
+                    iconStyle = iconStyle,
+                    fgColor = fgColor,
+                    bgColor = bgColor,
+                    highlightState = highlightState
+                )
             }
         }
     }
@@ -1953,7 +2080,7 @@ private fun LauncherAppGridTile(
         }
     }
 
-    val highlightProgress by animateFloatAsState(
+    val highlightState = animateFloatAsState(
         targetValue = if (isHighlighted) 1f else 0f,
         animationSpec = if (reducedMotion) {
             tween(durationMillis = 0)
@@ -1962,7 +2089,7 @@ private fun LauncherAppGridTile(
         },
         label = "tileHighlight"
     )
-    val recedeProgress by animateFloatAsState(
+    val recedeState = animateFloatAsState(
         targetValue = if (isReceded) 1f else 0f,
         animationSpec = if (reducedMotion) {
             tween(durationMillis = 0)
@@ -1976,8 +2103,6 @@ private fun LauncherAppGridTile(
     val bgColor = MaterialTheme.colorScheme.background
     val outlineColor = MaterialTheme.colorScheme.outline
     val highlightSurface = MaterialTheme.colorScheme.surfaceVariant
-    val iconTintColor = lerp(fgColor, bgColor, highlightProgress)
-    val borderColor = lerp(outlineColor, fgColor, highlightProgress)
 
     Column(
         modifier = modifier
@@ -1986,8 +2111,10 @@ private fun LauncherAppGridTile(
             }
             .graphicsLayer {
                 val e = entranceProgressProvider()
-                val rowAlpha = 1f - 0.60f * recedeProgress
-                val rowScale = (1f - 0.012f * recedeProgress) * (1f - 0.03f * highlightProgress)
+                val r = recedeState.value
+                val h = highlightState.value
+                val rowAlpha = 1f - 0.60f * r
+                val rowScale = (1f - 0.012f * r) * (1f - 0.03f * h)
                 alpha = (0.88f + 0.12f * e) * rowAlpha
                 translationY = (1f - e) * slideOffsetPx
                 translationX = with(density) { shakeOffset.value.dp.toPx() }
@@ -1995,25 +2122,29 @@ private fun LauncherAppGridTile(
                 scaleY = rowScale
             }
             .drawBehind {
-                if (highlightProgress > 0.001f) {
-                    drawRect(color = highlightSurface.copy(alpha = highlightProgress))
+                val h = highlightState.value
+                if (h > 0.001f) {
+                    drawRect(color = highlightSurface.copy(alpha = h))
                     val tickHeight = 2.dp.toPx()
-                    val tickWidth = size.width * 0.45f * highlightProgress
+                    val tickWidth = size.width * 0.45f * h
                     val tickLeft = (size.width - tickWidth) / 2f
                     drawRect(
-                        color = fgColor.copy(alpha = highlightProgress),
+                        color = fgColor.copy(alpha = h),
                         topLeft = Offset(tickLeft, size.height - tickHeight),
                         size = Size(tickWidth, tickHeight)
                     )
                 }
-            }
-            .then(
                 if (showBorder) {
-                    Modifier.border(1.dp, borderColor, RoundedCornerShape(0.dp))
-                } else {
-                    Modifier
+                    val strokePx = 1.dp.toPx()
+                    val half = strokePx / 2f
+                    drawRect(
+                        color = lerp(outlineColor, fgColor, h),
+                        topLeft = Offset(half, half),
+                        size = Size(size.width - strokePx, size.height - strokePx),
+                        style = Stroke(width = strokePx)
+                    )
                 }
-            )
+            }
             .heightIn(min = (rowSpacing.minHeightDp + 12).dp)
             .combinedClickable(
                 interactionSource = interactionSource,
@@ -2032,18 +2163,21 @@ private fun LauncherAppGridTile(
                     modifier = Modifier
                         .size(32.dp)
                         .drawBehind {
-                            if (highlightProgress > 0.001f) {
-                                drawRect(color = fgColor.copy(alpha = highlightProgress))
+                            val h = highlightState.value
+                            if (h > 0.001f) {
+                                drawRect(color = fgColor.copy(alpha = h))
                             }
                         }
                         .border(1.dp, fgColor, RoundedCornerShape(0.dp))
                         .padding(7.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Image(
-                        painter = painterResource(id = app.iconRes),
+                    TintedIconImage(
+                        iconRes = app.iconRes,
                         contentDescription = null,
-                        colorFilter = ColorFilter.tint(iconTintColor),
+                        fromColor = fgColor,
+                        toColor = bgColor,
+                        progressState = highlightState,
                         modifier = Modifier.fillMaxSize()
                     )
                 }

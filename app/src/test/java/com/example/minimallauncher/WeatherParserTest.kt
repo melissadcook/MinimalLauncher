@@ -67,4 +67,13 @@ class WeatherParserTest {
         )
         assertTrue(eastDistSq < northDistSq)
     }
+
+    @Test
+    fun rejectsNullIslandAndOutOfRangeCoordinates() {
+        assertFalse(WeatherRepository.isValidCoordinates(0.0, 0.0))
+        assertFalse(WeatherRepository.isValidCoordinates(Double.NaN, -104.6))
+        assertFalse(WeatherRepository.isValidCoordinates(95.0, -104.6))
+        assertFalse(WeatherRepository.isValidCoordinates(50.4, 200.0))
+        assertTrue(WeatherRepository.isValidCoordinates(50.4452, -104.6189))
+    }
 }

@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -170,11 +171,13 @@ fun AppShortcutsSheet(
             when (app) {
                 LauncherApp.TEXT_MESSAGES -> {
                     topContacts.forEach { contact ->
-                        ShortcutActionRow(
-                            title = stringResource(id = R.string.shortcut_text_contact, contact.name),
-                            subtitle = contact.phoneNumber,
-                            onClick = { onMessageContact(contact) }
-                        )
+                        key(contact.id) {
+                            ShortcutActionRow(
+                                title = stringResource(id = R.string.shortcut_text_contact, contact.name),
+                                subtitle = contact.phoneNumber,
+                                onClick = { onMessageContact(contact) }
+                            )
+                        }
                     }
                     ShortcutActionRow(
                         title = stringResource(id = R.string.shortcut_new_message),
@@ -188,11 +191,13 @@ fun AppShortcutsSheet(
 
                 LauncherApp.PHONE -> {
                     topContacts.forEach { contact ->
-                        ShortcutActionRow(
-                            title = stringResource(id = R.string.shortcut_call_contact, contact.name),
-                            subtitle = contact.phoneNumber,
-                            onClick = { onCallContact(contact) }
-                        )
+                        key(contact.id) {
+                            ShortcutActionRow(
+                                title = stringResource(id = R.string.shortcut_call_contact, contact.name),
+                                subtitle = contact.phoneNumber,
+                                onClick = { onCallContact(contact) }
+                            )
+                        }
                     }
                     ShortcutActionRow(
                         title = stringResource(id = R.string.shortcut_open_keypad),
@@ -283,10 +288,12 @@ fun AppShortcutsSheet(
                 }
 
                 LauncherApp.WEATHER -> {
-                    ShortcutActionRow(
-                        title = stringResource(id = R.string.shortcut_refresh_weather),
-                        onClick = onRefreshWeather
-                    )
+                    if (settings.showWeatherWidget) {
+                        ShortcutActionRow(
+                            title = stringResource(id = R.string.shortcut_refresh_weather),
+                            onClick = onRefreshWeather
+                        )
+                    }
                     ShortcutActionRow(
                         title = stringResource(
                             id = if (settings.tempUnit == TempUnit.CELSIUS) {

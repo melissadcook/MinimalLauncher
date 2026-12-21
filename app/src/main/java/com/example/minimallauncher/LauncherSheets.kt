@@ -35,6 +35,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -160,31 +161,33 @@ fun SpeedDialSheet(
                 HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
             } else {
                 contacts.forEachIndexed { index, contact ->
-                    SpeedDialContactRow(
-                        contact = contact,
-                        mode = mode,
-                        isEditing = isEditing,
-                        canMoveUp = index > 0,
-                        canMoveDown = index < contacts.lastIndex,
-                        onPrimaryClick = {
-                            if (mode == SpeedDialMode.MESSAGES) {
-                                onMessageContact(contact)
-                            } else {
-                                onCallContact(contact)
-                            }
-                        },
-                        onSecondaryClick = {
-                            if (mode == SpeedDialMode.MESSAGES) {
-                                onCallContact(contact)
-                            } else {
-                                onMessageContact(contact)
-                            }
-                        },
-                        onMoveUp = { onMoveContact(contact, -1) },
-                        onMoveDown = { onMoveContact(contact, 1) },
-                        onRemove = { onRemoveContact(contact) }
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+                    key(contact.id) {
+                        SpeedDialContactRow(
+                            contact = contact,
+                            mode = mode,
+                            isEditing = isEditing,
+                            canMoveUp = index > 0,
+                            canMoveDown = index < contacts.lastIndex,
+                            onPrimaryClick = {
+                                if (mode == SpeedDialMode.MESSAGES) {
+                                    onMessageContact(contact)
+                                } else {
+                                    onCallContact(contact)
+                                }
+                            },
+                            onSecondaryClick = {
+                                if (mode == SpeedDialMode.MESSAGES) {
+                                    onCallContact(contact)
+                                } else {
+                                    onMessageContact(contact)
+                                }
+                            },
+                            onMoveUp = { onMoveContact(contact, -1) },
+                            onMoveDown = { onMoveContact(contact, 1) },
+                            onRemove = { onRemoveContact(contact) }
+                        )
+                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+                    }
                 }
             }
 
@@ -394,6 +397,7 @@ fun CustomizationSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp)
@@ -842,142 +846,144 @@ fun CustomizationSheet(
             Spacer(modifier = Modifier.height(4.dp))
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
             settings.appOrder.forEachIndexed { index, app ->
-                val isVisible = app !in settings.hiddenApps
-                val canToggleVisibility = !isVisible || visibleCount > 1
-                val defaultAppLabel = stringResource(id = app.labelRes)
-                val currentCustomLabel = settings.customAppLabels[app]
-                val shownLabel = currentCustomLabel?.takeIf { it.isNotBlank() } ?: defaultAppLabel
-                val isRenamingThis = renamingApp == app
+                key(app) {
+                    val isVisible = app !in settings.hiddenApps
+                    val canToggleVisibility = !isVisible || visibleCount > 1
+                    val defaultAppLabel = stringResource(id = app.labelRes)
+                    val currentCustomLabel = settings.customAppLabels[app]
+                    val shownLabel = currentCustomLabel?.takeIf { it.isNotBlank() } ?: defaultAppLabel
+                    val isRenamingThis = renamingApp == app
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp)
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MinimalActionPill(
-                        label = if (isVisible) {
-                            stringResource(id = R.string.option_on)
-                        } else {
-                            stringResource(id = R.string.option_off)
-                        },
-                        selected = isVisible,
-                        enabled = canToggleVisibility,
-                        onClick = { onUpdateSettings(settings.withAppVisibilityToggled(app)) }
-                    )
-
-                    Image(
-                        painter = painterResource(id = app.iconRes),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(
-                            if (isVisible) {
-                                MaterialTheme.colorScheme.onBackground
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        ),
-                        modifier = Modifier.size(18.dp)
-                    )
-
-                    Text(
-                        text = shownLabel,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isVisible) {
-                            MaterialTheme.colorScheme.onBackground
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    MinimalSquareIconButton(
-                        symbol = "Aa",
-                        description = stringResource(id = R.string.content_desc_rename_app, defaultAppLabel),
-                        enabled = true,
-                        onClick = {
-                            if (isRenamingThis) {
-                                renamingApp = null
-                            } else {
-                                renamingApp = app
-                                renameDraft = currentCustomLabel.orEmpty()
-                            }
-                        }
-                    )
-                    MinimalSquareIconButton(
-                        symbol = "↑",
-                        description = stringResource(id = R.string.content_desc_move_up, defaultAppLabel),
-                        enabled = index > 0,
-                        onClick = { onUpdateSettings(settings.withAppMoved(app, -1)) }
-                    )
-                    MinimalSquareIconButton(
-                        symbol = "↓",
-                        description = stringResource(id = R.string.content_desc_move_down, defaultAppLabel),
-                        enabled = index < settings.appOrder.lastIndex,
-                        onClick = { onUpdateSettings(settings.withAppMoved(app, 1)) }
-                    )
-                }
-
-                if (isRenamingThis) {
-                    val saveRename = {
-                        onUpdateSettings(settings.withCustomAppLabel(app, renameDraft))
-                        renamingApp = null
-                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 10.dp),
+                            .heightIn(min = 50.dp)
+                            .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedTextField(
-                            value = renameDraft,
-                            onValueChange = {
-                                renameDraft = it.take(LauncherSettings.MAX_CUSTOM_LABEL_LENGTH)
+                        MinimalActionPill(
+                            label = if (isVisible) {
+                                stringResource(id = R.string.option_on)
+                            } else {
+                                stringResource(id = R.string.option_off)
                             },
-                            placeholder = {
-                                Text(
-                                    text = stringResource(id = R.string.rename_app_hint),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
+                            selected = isVisible,
+                            enabled = canToggleVisibility,
+                            onClick = { onUpdateSettings(settings.withAppVisibilityToggled(app)) }
+                        )
+
+                        Image(
+                            painter = painterResource(id = app.iconRes),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(
+                                if (isVisible) {
+                                    MaterialTheme.colorScheme.onBackground
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            ),
+                            modifier = Modifier.size(18.dp)
+                        )
+
+                        Text(
+                            text = shownLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isVisible) {
+                                MaterialTheme.colorScheme.onBackground
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            singleLine = true,
-                            shape = RoundedCornerShape(0.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.onBackground,
-                                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                                focusedTextColor = MaterialTheme.colorScheme.onBackground,
-                                unfocusedTextColor = MaterialTheme.colorScheme.onBackground,
-                                cursorColor = MaterialTheme.colorScheme.onBackground
-                            ),
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Words,
-                                imeAction = ImeAction.Done
-                            ),
-                            keyboardActions = KeyboardActions(onDone = { saveRename() }),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        if (currentCustomLabel != null || renameDraft.isNotBlank()) {
-                            MinimalActionPill(
-                                label = stringResource(id = R.string.action_clear),
-                                selected = false,
-                                onClick = {
-                                    onUpdateSettings(settings.withCustomAppLabel(app, ""))
+
+                        MinimalSquareIconButton(
+                            symbol = "Aa",
+                            description = stringResource(id = R.string.content_desc_rename_app, defaultAppLabel),
+                            enabled = true,
+                            onClick = {
+                                if (isRenamingThis) {
                                     renamingApp = null
+                                } else {
+                                    renamingApp = app
+                                    renameDraft = currentCustomLabel.orEmpty()
                                 }
-                            )
-                        }
-                        MinimalActionPill(
-                            label = stringResource(id = R.string.action_done),
-                            selected = true,
-                            onClick = saveRename
+                            }
+                        )
+                        MinimalSquareIconButton(
+                            symbol = "↑",
+                            description = stringResource(id = R.string.content_desc_move_up, defaultAppLabel),
+                            enabled = index > 0,
+                            onClick = { onUpdateSettings(settings.withAppMoved(app, -1)) }
+                        )
+                        MinimalSquareIconButton(
+                            symbol = "↓",
+                            description = stringResource(id = R.string.content_desc_move_down, defaultAppLabel),
+                            enabled = index < settings.appOrder.lastIndex,
+                            onClick = { onUpdateSettings(settings.withAppMoved(app, 1)) }
                         )
                     }
+
+                    if (isRenamingThis) {
+                        val saveRename = {
+                            onUpdateSettings(settings.withCustomAppLabel(app, renameDraft))
+                            renamingApp = null
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = renameDraft,
+                                onValueChange = {
+                                    renameDraft = it.take(LauncherSettings.MAX_CUSTOM_LABEL_LENGTH)
+                                },
+                                placeholder = {
+                                    Text(
+                                        text = stringResource(id = R.string.rename_app_hint),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(0.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = MaterialTheme.colorScheme.onBackground,
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                    focusedTextColor = MaterialTheme.colorScheme.onBackground,
+                                    unfocusedTextColor = MaterialTheme.colorScheme.onBackground,
+                                    cursorColor = MaterialTheme.colorScheme.onBackground
+                                ),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Words,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { saveRename() }),
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (currentCustomLabel != null || renameDraft.isNotBlank()) {
+                                MinimalActionPill(
+                                    label = stringResource(id = R.string.action_clear),
+                                    selected = false,
+                                    onClick = {
+                                        onUpdateSettings(settings.withCustomAppLabel(app, ""))
+                                        renamingApp = null
+                                    }
+                                )
+                            }
+                            MinimalActionPill(
+                                label = stringResource(id = R.string.action_done),
+                                selected = true,
+                                onClick = saveRename
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
                 }
-                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
             }
 
             Spacer(modifier = Modifier.height(16.dp))
