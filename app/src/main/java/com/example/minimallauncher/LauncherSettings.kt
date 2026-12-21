@@ -5,7 +5,10 @@ import android.content.SharedPreferences
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.core.content.edit
+import java.util.Locale
 import kotlin.math.roundToInt
+import org.json.JSONException
+import org.json.JSONObject
 
 enum class ThemePreference {
     SYSTEM,
@@ -53,6 +56,33 @@ enum class IconStylePreference {
     TEXT_ONLY
 }
 
+enum class AppLayoutPreference {
+    LIST,
+    GRID_TWO_COLUMN
+}
+
+enum class AppAlignmentPreference {
+    LEFT,
+    CENTER,
+    RIGHT
+}
+
+enum class TextCasePreference {
+    NORMAL,
+    UPPERCASE,
+    LOWERCASE
+}
+
+enum class SwipeAction {
+    NONE,
+    CAMERA,
+    PHONE,
+    TEXT_MESSAGES,
+    CONTACTS,
+    FLASHLIGHT,
+    CUSTOMIZE
+}
+
 enum class RowSpacingPreference(val minHeightDp: Int, val verticalPaddingDp: Int) {
     COMPACT(48, 6),
     NORMAL(58, 9),
@@ -70,17 +100,26 @@ data class LauncherSettings(
     val showAmPm: Boolean = false,
     val clockSize: ClockSizePreference = ClockSizePreference.NORMAL,
     val dateStyle: DateStylePreference = DateStylePreference.SHORT,
+    val showNextAlarm: Boolean = true,
     val iconStyle: IconStylePreference = IconStylePreference.BOXED,
+    val appLayout: AppLayoutPreference = AppLayoutPreference.LIST,
+    val appAlignment: AppAlignmentPreference = AppAlignmentPreference.LEFT,
+    val textCase: TextCasePreference = TextCasePreference.NORMAL,
     val rowSpacing: RowSpacingPreference = RowSpacingPreference.NORMAL,
     val showDividers: Boolean = true,
     val showRowArrows: Boolean = true,
+    val showFlashlightButton: Boolean = true,
+    val showBatteryIndicator: Boolean = true,
     val showWeatherWidget: Boolean = true,
     val showContactsWidget: Boolean = true,
     val maxWidgetContacts: Int = 3,
+    val swipeLeftAction: SwipeAction = SwipeAction.CAMERA,
+    val swipeRightAction: SwipeAction = SwipeAction.PHONE,
     val hapticFeedback: Boolean = true,
     val reducedMotion: Boolean = false,
     val appOrder: List<LauncherApp> = LauncherApp.entries,
-    val hiddenApps: Set<LauncherApp> = emptySet()
+    val hiddenApps: Set<LauncherApp> = emptySet(),
+    val customAppLabels: Map<LauncherApp, String> = emptyMap()
 ) {
     val visibleApps: List<LauncherApp>
         get() = appOrder.filterNot { it in hiddenApps }.ifEmpty { listOf(LauncherApp.PHONE) }
@@ -100,6 +139,29 @@ data class LauncherSettings(
     fun formatTemperature(celsius: Int): String = when (tempUnit) {
         TempUnit.CELSIUS -> "${celsius}°"
         TempUnit.FAHRENHEIT -> "${((celsius * 9.0 / 5.0) + 32.0).roundToInt()}°"
+    }
+
+    fun formatAppLabel(
+        app: LauncherApp,
+        defaultLabel: String,
+        locale: Locale = Locale.getDefault()
+    ): String {
+        val base = customAppLabels[app]?.takeIf { it.isNotBlank() } ?: defaultLabel
+        return when (textCase) {
+            TextCasePreference.NORMAL -> base
+            TextCasePreference.UPPERCASE -> base.uppercase(locale)
+            TextCasePreference.LOWERCASE -> base.lowercase(locale)
+        }
+    }
+
+    fun withCustomAppLabel(app: LauncherApp, rawLabel: String): LauncherSettings {
+        val cleaned = sanitizeCustomLabel(rawLabel)
+        val updated = if (cleaned.isEmpty()) {
+            customAppLabels - app
+        } else {
+            customAppLabels + (app to cleaned)
+        }
+        return copy(customAppLabels = updated)
     }
 
     fun withAppMoved(app: LauncherApp, delta: Int): LauncherSettings {
@@ -122,6 +184,14 @@ data class LauncherSettings(
             if (visibleApps.size <= 1) this else copy(hiddenApps = hiddenApps + app)
         }
     }
+
+    companion object {
+        const val MAX_CUSTOM_LABEL_LENGTH = 28
+        private val WHITESPACE_REGEX = Regex("\\s+")
+
+        internal fun sanitizeCustomLabel(raw: String): String =
+            raw.trim().replace(WHITESPACE_REGEX, " ").take(MAX_CUSTOM_LABEL_LENGTH)
+    }
 }
 
 object LauncherSettingsRepository {
@@ -136,17 +206,26 @@ object LauncherSettingsRepository {
     private const val KEY_SHOW_AM_PM = "show_am_pm"
     private const val KEY_CLOCK_SIZE = "clock_size"
     private const val KEY_DATE_STYLE = "date_style"
+    private const val KEY_SHOW_NEXT_ALARM = "show_next_alarm"
     private const val KEY_ICON_STYLE = "icon_style"
+    private const val KEY_APP_LAYOUT = "app_layout"
+    private const val KEY_APP_ALIGNMENT = "app_alignment"
+    private const val KEY_TEXT_CASE = "text_case"
     private const val KEY_ROW_SPACING = "row_spacing"
     private const val KEY_SHOW_DIVIDERS = "show_dividers"
     private const val KEY_SHOW_ROW_ARROWS = "show_row_arrows"
+    private const val KEY_SHOW_FLASHLIGHT = "show_flashlight"
+    private const val KEY_SHOW_BATTERY = "show_battery"
     private const val KEY_SHOW_WEATHER = "show_weather"
     private const val KEY_SHOW_CONTACTS = "show_contacts"
     private const val KEY_MAX_WIDGET_CONTACTS = "max_widget_contacts"
+    private const val KEY_SWIPE_LEFT = "swipe_left"
+    private const val KEY_SWIPE_RIGHT = "swipe_right"
     private const val KEY_HAPTIC_FEEDBACK = "haptic_feedback"
     private const val KEY_REDUCED_MOTION = "reduced_motion"
     private const val KEY_APP_ORDER = "app_order"
     private const val KEY_HIDDEN_APPS = "hidden_apps"
+    private const val KEY_CUSTOM_APP_LABELS = "custom_app_labels"
 
     fun load(context: Context): LauncherSettings {
         return runCatching {
@@ -159,8 +238,13 @@ object LauncherSettingsRepository {
             val clockSize = enumByName(prefs.safeString(KEY_CLOCK_SIZE), ClockSizePreference.NORMAL)
             val dateStyle = enumByName(prefs.safeString(KEY_DATE_STYLE), DateStylePreference.SHORT)
             val iconStyle = enumByName(prefs.safeString(KEY_ICON_STYLE), IconStylePreference.BOXED)
+            val appLayout = enumByName(prefs.safeString(KEY_APP_LAYOUT), AppLayoutPreference.LIST)
+            val appAlignment = enumByName(prefs.safeString(KEY_APP_ALIGNMENT), AppAlignmentPreference.LEFT)
+            val textCase = enumByName(prefs.safeString(KEY_TEXT_CASE), TextCasePreference.NORMAL)
             val rowSpacing = enumByName(prefs.safeString(KEY_ROW_SPACING), RowSpacingPreference.NORMAL)
             val maxWidgetContacts = prefs.safeInt(KEY_MAX_WIDGET_CONTACTS, 3).coerceIn(1, 5)
+            val swipeLeft = enumByName(prefs.safeString(KEY_SWIPE_LEFT), SwipeAction.CAMERA)
+            val swipeRight = enumByName(prefs.safeString(KEY_SWIPE_RIGHT), SwipeAction.PHONE)
 
             LauncherSettings(
                 theme = theme,
@@ -172,17 +256,26 @@ object LauncherSettingsRepository {
                 showAmPm = prefs.safeBoolean(KEY_SHOW_AM_PM, false),
                 clockSize = clockSize,
                 dateStyle = dateStyle,
+                showNextAlarm = prefs.safeBoolean(KEY_SHOW_NEXT_ALARM, true),
                 iconStyle = iconStyle,
+                appLayout = appLayout,
+                appAlignment = appAlignment,
+                textCase = textCase,
                 rowSpacing = rowSpacing,
                 showDividers = prefs.safeBoolean(KEY_SHOW_DIVIDERS, true),
                 showRowArrows = prefs.safeBoolean(KEY_SHOW_ROW_ARROWS, true),
+                showFlashlightButton = prefs.safeBoolean(KEY_SHOW_FLASHLIGHT, true),
+                showBatteryIndicator = prefs.safeBoolean(KEY_SHOW_BATTERY, true),
                 showWeatherWidget = prefs.safeBoolean(KEY_SHOW_WEATHER, true),
                 showContactsWidget = prefs.safeBoolean(KEY_SHOW_CONTACTS, true),
                 maxWidgetContacts = maxWidgetContacts,
+                swipeLeftAction = swipeLeft,
+                swipeRightAction = swipeRight,
                 hapticFeedback = prefs.safeBoolean(KEY_HAPTIC_FEEDBACK, true),
                 reducedMotion = prefs.safeBoolean(KEY_REDUCED_MOTION, false),
                 appOrder = parseAppOrder(prefs.safeString(KEY_APP_ORDER)),
-                hiddenApps = parseHiddenApps(prefs.safeString(KEY_HIDDEN_APPS))
+                hiddenApps = parseHiddenApps(prefs.safeString(KEY_HIDDEN_APPS)),
+                customAppLabels = parseCustomLabels(prefs.safeString(KEY_CUSTOM_APP_LABELS))
             )
         }.getOrDefault(LauncherSettings())
     }
@@ -200,17 +293,26 @@ object LauncherSettingsRepository {
                 putBoolean(KEY_SHOW_AM_PM, settings.showAmPm)
                 putString(KEY_CLOCK_SIZE, settings.clockSize.name)
                 putString(KEY_DATE_STYLE, settings.dateStyle.name)
+                putBoolean(KEY_SHOW_NEXT_ALARM, settings.showNextAlarm)
                 putString(KEY_ICON_STYLE, settings.iconStyle.name)
+                putString(KEY_APP_LAYOUT, settings.appLayout.name)
+                putString(KEY_APP_ALIGNMENT, settings.appAlignment.name)
+                putString(KEY_TEXT_CASE, settings.textCase.name)
                 putString(KEY_ROW_SPACING, settings.rowSpacing.name)
                 putBoolean(KEY_SHOW_DIVIDERS, settings.showDividers)
                 putBoolean(KEY_SHOW_ROW_ARROWS, settings.showRowArrows)
+                putBoolean(KEY_SHOW_FLASHLIGHT, settings.showFlashlightButton)
+                putBoolean(KEY_SHOW_BATTERY, settings.showBatteryIndicator)
                 putBoolean(KEY_SHOW_WEATHER, settings.showWeatherWidget)
                 putBoolean(KEY_SHOW_CONTACTS, settings.showContactsWidget)
                 putInt(KEY_MAX_WIDGET_CONTACTS, settings.maxWidgetContacts)
+                putString(KEY_SWIPE_LEFT, settings.swipeLeftAction.name)
+                putString(KEY_SWIPE_RIGHT, settings.swipeRightAction.name)
                 putBoolean(KEY_HAPTIC_FEEDBACK, settings.hapticFeedback)
                 putBoolean(KEY_REDUCED_MOTION, settings.reducedMotion)
                 putString(KEY_APP_ORDER, settings.appOrder.joinToString(",") { it.name })
                 putString(KEY_HIDDEN_APPS, settings.hiddenApps.joinToString(",") { it.name })
+                putString(KEY_CUSTOM_APP_LABELS, serializeCustomLabels(settings.customAppLabels))
             }
         }
     }
@@ -253,5 +355,37 @@ object LauncherSettingsRepository {
         return raw.split(",")
             .mapNotNull { token -> LauncherApp.entries.firstOrNull { it.name == token.trim() } }
             .toSet()
+    }
+
+    internal fun serializeCustomLabels(labels: Map<LauncherApp, String>): String {
+        if (labels.isEmpty()) return ""
+        val obj = JSONObject()
+        for ((app, label) in labels) {
+            val cleaned = LauncherSettings.sanitizeCustomLabel(label)
+            if (cleaned.isNotEmpty()) {
+                obj.put(app.name, cleaned)
+            }
+        }
+        return obj.toString()
+    }
+
+    internal fun parseCustomLabels(raw: String?): Map<LauncherApp, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return try {
+            val obj = JSONObject(raw)
+            buildMap {
+                for (app in LauncherApp.entries) {
+                    if (!obj.has(app.name)) continue
+                    val cleaned = LauncherSettings.sanitizeCustomLabel(obj.optString(app.name))
+                    if (cleaned.isNotEmpty()) {
+                        put(app, cleaned)
+                    }
+                }
+            }
+        } catch (_: JSONException) {
+            emptyMap()
+        } catch (_: RuntimeException) {
+            emptyMap()
+        }
     }
 }

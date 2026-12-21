@@ -100,6 +100,7 @@ internal fun ClockHeader(
     timeText: String,
     dateText: String,
     amPmText: String?,
+    alarmText: String?,
     clockSize: ClockSizePreference,
     animateColon: Boolean,
     reducedMotion: Boolean,
@@ -184,6 +185,16 @@ internal fun ClockHeader(
                 text = dateText,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        if (!alarmText.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = alarmText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                 maxLines = 1,
                 softWrap = false
             )

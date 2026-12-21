@@ -167,4 +167,42 @@ class SpeedDialAndSettingsTest {
         assertTrue(LauncherSettings(clockFormat = ClockFormatPreference.HOUR_24).resolve24HourFormat(false))
         assertFalse(LauncherSettings(clockFormat = ClockFormatPreference.HOUR_12).resolve24HourFormat(true))
     }
+
+    @Test
+    fun customAppLabelsTextCaseBatteryAndNextAlarmFormatCleanly() {
+        val renamed = LauncherSettings()
+            .withCustomAppLabel(LauncherApp.TEXT_MESSAGES, "  Texts \n Now  ")
+            .withCustomAppLabel(LauncherApp.CALCULATOR, "A".repeat(50))
+
+        assertEquals("Texts Now", renamed.formatAppLabel(LauncherApp.TEXT_MESSAGES, "Text Messages", Locale.US))
+        assertEquals(
+            LauncherSettings.MAX_CUSTOM_LABEL_LENGTH,
+            renamed.customAppLabels[LauncherApp.CALCULATOR]?.length
+        )
+
+        val upper = renamed.copy(textCase = TextCasePreference.UPPERCASE)
+        assertEquals("TEXTS NOW", upper.formatAppLabel(LauncherApp.TEXT_MESSAGES, "Text Messages", Locale.US))
+        assertEquals("PHONE", upper.formatAppLabel(LauncherApp.PHONE, "Phone", Locale.US))
+
+        val lower = renamed.copy(textCase = TextCasePreference.LOWERCASE)
+        assertEquals("texts now", lower.formatAppLabel(LauncherApp.TEXT_MESSAGES, "Text Messages", Locale.US))
+
+        val cleared = renamed.withCustomAppLabel(LauncherApp.TEXT_MESSAGES, "   ")
+        assertEquals("Text Messages", cleared.formatAppLabel(LauncherApp.TEXT_MESSAGES, "Text Messages", Locale.US))
+
+        assertEquals("84%", BatteryStatus(84, isCharging = false).formatLabel())
+        assertEquals("84%+", BatteryStatus(84, isCharging = true).formatLabel())
+
+        val cal = Calendar.getInstance(Locale.US).apply {
+            set(2026, Calendar.DECEMBER, 21, 7, 30, 0)
+        }
+        assertEquals(
+            "Mon 07:30",
+            formatNextAlarmText(cal.timeInMillis, use24Hour = true, locale = Locale.US)
+        )
+        assertEquals(
+            "Mon 7:30 AM",
+            formatNextAlarmText(cal.timeInMillis, use24Hour = false, locale = Locale.US)
+        )
+    }
 }

@@ -33,6 +33,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -82,6 +83,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -91,7 +93,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -100,6 +106,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.minimallauncher.ui.theme.MinimalLauncherTheme
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -124,20 +131,36 @@ fun MinimalLauncherScreen(
     val coroutineScope = rememberCoroutineScope()
 
     val systemClock = rememberSystemClockState(showSeconds = settings.showClockSeconds)
+    val effective24Hour = settings.resolve24HourFormat(systemClock.is24HourFormat)
     val clockDisplay = remember(
         systemClock,
-        settings.clockFormat,
+        effective24Hour,
         settings.showClockSeconds,
         settings.showAmPm,
         settings.dateStyle
     ) {
         formatClockDisplay(
             timeMillis = systemClock.timeMillis,
-            use24Hour = settings.resolve24HourFormat(systemClock.is24HourFormat),
+            use24Hour = effective24Hour,
             showSeconds = settings.showClockSeconds,
             showAmPm = settings.showAmPm,
             dateStyle = settings.dateStyle
         )
+    }
+
+    val needsFlashlight = settings.showFlashlightButton ||
+        settings.swipeLeftAction == SwipeAction.FLASHLIGHT ||
+        settings.swipeRightAction == SwipeAction.FLASHLIGHT
+    val flashlightState = rememberFlashlightState(enabled = needsFlashlight)
+    val batteryStatus = rememberBatteryStatus(enabled = settings.showBatteryIndicator)
+    val nextAlarmMillis = rememberNextAlarmMillis(enabled = settings.showNextAlarm)
+    val nextAlarmText = remember(nextAlarmMillis, effective24Hour, resources) {
+        nextAlarmMillis?.let { millis ->
+            resources.getString(
+                R.string.next_alarm_label,
+                formatNextAlarmText(triggerMillis = millis, use24Hour = effective24Hour)
+            )
+        }
     }
 
     val triggerHaptic: (Int) -> Unit = remember(view, settings.hapticFeedback) {
@@ -212,6 +235,59 @@ fun MinimalLauncherScreen(
         }
     }
 
+    val toggleFlashlight: () -> Unit = remember(flashlightState, resources, triggerHaptic, showSnackbar) {
+        {
+            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+            if (!flashlightState.toggle()) {
+                showSnackbar(resources.getString(R.string.flashlight_unavailable))
+            }
+        }
+    }
+
+    val launchAppAction: (LauncherApp, Rect?) -> Unit = remember(
+        view,
+        resources,
+        onLaunchApp,
+        triggerHaptic,
+        showSnackbar
+    ) {
+        { app, bounds ->
+            if (canLaunchNow()) {
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                launchingApp = app
+                val launched = onLaunchApp(app, buildClipRevealOptions(view, bounds))
+                if (!launched) {
+                    launchingApp = null
+                    shakeCounter += 1
+                    shakeEvent = app to shakeCounter
+                    val appLabel = resources.getString(app.labelRes)
+                    showSnackbar(resources.getString(R.string.app_not_available, appLabel))
+                }
+            }
+        }
+    }
+
+    val executeSwipeAction: (SwipeAction) -> Unit = remember(
+        launchAppAction,
+        toggleFlashlight,
+        triggerHaptic
+    ) {
+        { action ->
+            when (action) {
+                SwipeAction.NONE -> Unit
+                SwipeAction.CAMERA -> launchAppAction(LauncherApp.CAMERA, null)
+                SwipeAction.PHONE -> launchAppAction(LauncherApp.PHONE, null)
+                SwipeAction.TEXT_MESSAGES -> launchAppAction(LauncherApp.TEXT_MESSAGES, null)
+                SwipeAction.CONTACTS -> launchAppAction(LauncherApp.CONTACTS, null)
+                SwipeAction.FLASHLIGHT -> toggleFlashlight()
+                SwipeAction.CUSTOMIZE -> {
+                    triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                    showCustomizationSheet = true
+                }
+            }
+        }
+    }
+
     val callContact: (SpeedDialContact) -> Unit = remember(context, resources, triggerHaptic, showSnackbar) {
         { contact ->
             if (canLaunchNow()) {
@@ -265,8 +341,6 @@ fun MinimalLauncherScreen(
         val elapsedMs = SystemClock.elapsedRealtime() - manualPromptStartedAt
         manualPromptStartedAt = 0L
 
-        // On some Android builds, ROLE_HOME silently returns RESULT_CANCELED without showing UI
-        // after a prior dismissal. Fall back to Home app settings when the user tapped manually.
         if (!isDefaultHome && wasManualPrompt && result.resultCode != Activity.RESULT_OK && elapsedMs < 350L) {
             try {
                 context.startActivity(DefaultHomeManager.createHomeSettingsIntent())
@@ -333,8 +407,6 @@ fun MinimalLauncherScreen(
                         }
                     }
 
-                    // Only play subtle settle when returning from another app or cold start,
-                    // not when a brief system dialog or permission prompt dismisses.
                     if (awayDuration >= RESUME_ANIMATION_THRESHOLD_MS) {
                         entranceTrigger += 1
                     }
@@ -485,8 +557,6 @@ fun MinimalLauncherScreen(
         }
 
         val fresh = WeatherRepository.fetchLiveWeather(context)
-        // Clear pendingForceWeatherRefresh only after fetch finishes so a concurrent
-        // trigger that cancels this coroutine never drops a user-requested force refresh.
         pendingForceWeatherRefresh = false
 
         if (fresh != null) {
@@ -508,14 +578,22 @@ fun MinimalLauncherScreen(
         timeText = clockDisplay.timeText,
         dateText = clockDisplay.dateText,
         amPmText = clockDisplay.amPmText,
+        alarmText = nextAlarmText,
         clockSize = settings.clockSize,
         animateClockColon = !effectiveReducedMotion && !settings.showClockSeconds && entranceTrigger > 0,
         reducedMotion = effectiveReducedMotion,
         apps = settings.visibleApps,
+        formatAppLabel = { app, defaultLabel -> settings.formatAppLabel(app, defaultLabel) },
         iconStyle = settings.iconStyle,
+        appLayout = settings.appLayout,
+        appAlignment = settings.appAlignment,
         rowSpacing = settings.rowSpacing,
         showDividers = settings.showDividers,
         showRowArrows = settings.showRowArrows,
+        showFlashlight = settings.showFlashlightButton && flashlightState.isAvailable,
+        flashlightOn = flashlightState.isOn,
+        onToggleFlashlight = toggleFlashlight,
+        batteryLabel = if (settings.showBatteryIndicator) batteryStatus?.formatLabel() else null,
         isDefaultHome = isDefaultHome,
         onRequestDefaultHome = { requestDefaultHome(true) },
         snackbarHostState = snackbarHostState,
@@ -576,6 +654,16 @@ fun MinimalLauncherScreen(
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
             showCustomizationSheet = true
         },
+        onSwipeLeft = if (settings.swipeLeftAction != SwipeAction.NONE) {
+            { executeSwipeAction(settings.swipeLeftAction) }
+        } else {
+            null
+        },
+        onSwipeRight = if (settings.swipeRightAction != SwipeAction.NONE) {
+            { executeSwipeAction(settings.swipeRightAction) }
+        } else {
+            null
+        },
         showContactsWidget = settings.showContactsWidget,
         maxWidgetContacts = settings.maxWidgetContacts,
         contacts = speedDialContacts,
@@ -586,19 +674,7 @@ fun MinimalLauncherScreen(
             speedDialSheetMode = SpeedDialMode.MESSAGES
         },
         onAppClick = {},
-        onAppClickWithBounds = { app, bounds ->
-            if (!canLaunchNow()) return@MinimalLauncherContent
-            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-            launchingApp = app
-            val launched = onLaunchApp(app, buildClipRevealOptions(view, bounds))
-            if (!launched) {
-                launchingApp = null
-                shakeCounter += 1
-                shakeEvent = app to shakeCounter
-                val appLabel = resources.getString(app.labelRes)
-                showSnackbar(resources.getString(R.string.app_not_available, appLabel))
-            }
-        },
+        onAppClickWithBounds = launchAppAction,
         modifier = modifier
     )
 
@@ -696,13 +772,21 @@ fun MinimalLauncherContent(
     onAppClick: (LauncherApp) -> Unit,
     modifier: Modifier = Modifier,
     amPmText: String? = null,
+    alarmText: String? = null,
     clockSize: ClockSizePreference = ClockSizePreference.NORMAL,
     animateClockColon: Boolean = false,
     reducedMotion: Boolean = false,
+    formatAppLabel: (LauncherApp, String) -> String = { _, defaultLabel -> defaultLabel },
     iconStyle: IconStylePreference = IconStylePreference.BOXED,
+    appLayout: AppLayoutPreference = AppLayoutPreference.LIST,
+    appAlignment: AppAlignmentPreference = AppAlignmentPreference.LEFT,
     rowSpacing: RowSpacingPreference = RowSpacingPreference.NORMAL,
     showDividers: Boolean = true,
     showRowArrows: Boolean = true,
+    showFlashlight: Boolean = false,
+    flashlightOn: Boolean = false,
+    onToggleFlashlight: () -> Unit = {},
+    batteryLabel: String? = null,
     isDefaultHome: Boolean = true,
     onRequestDefaultHome: () -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
@@ -723,8 +807,39 @@ fun MinimalLauncherContent(
     onManageContacts: () -> Unit = {},
     onAppLongClick: ((LauncherApp) -> Unit)? = null,
     onOpenCustomize: (() -> Unit)? = null,
+    onSwipeLeft: (() -> Unit)? = null,
+    onSwipeRight: (() -> Unit)? = null,
     onAppClickWithBounds: ((LauncherApp, Rect?) -> Unit)? = null
 ) {
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 72.dp.toPx() }
+    val currentSwipeLeft by rememberUpdatedState(onSwipeLeft)
+    val currentSwipeRight by rememberUpdatedState(onSwipeRight)
+    val hasHorizontalSwipe = onSwipeLeft != null || onSwipeRight != null
+
+    val swipeModifier = if (hasHorizontalSwipe) {
+        Modifier.pointerInput(swipeThresholdPx) {
+            var totalDragX = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { totalDragX = 0f },
+                onHorizontalDrag = { _, dragAmount -> totalDragX += dragAmount },
+                onDragCancel = { totalDragX = 0f },
+                onDragEnd = {
+                    if (abs(totalDragX) >= swipeThresholdPx) {
+                        if (totalDragX < 0f) {
+                            currentSwipeLeft?.invoke()
+                        } else {
+                            currentSwipeRight?.invoke()
+                        }
+                    }
+                    totalDragX = 0f
+                }
+            )
+        }
+    } else {
+        Modifier
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
@@ -743,10 +858,13 @@ fun MinimalLauncherContent(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .then(swipeModifier),
             contentAlignment = Alignment.TopCenter
         ) {
             val viewportHeight = maxHeight
+            val showTopUtilityStrip = showFlashlight || batteryLabel != null || onOpenCustomize != null
+
             Column(
                 modifier = Modifier
                     .widthIn(max = 520.dp)
@@ -756,29 +874,32 @@ fun MinimalLauncherContent(
                     .padding(horizontal = 28.dp)
                     .padding(top = 8.dp, bottom = 16.dp)
             ) {
-                if (!isDefaultHome || onOpenCustomize != null) {
+                if (showTopUtilityStrip) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (!isDefaultHome) {
-                            Box(
-                                modifier = Modifier
-                                    .heightIn(min = 40.dp)
-                                    .clickable(role = Role.Button, onClick = onRequestDefaultHome)
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                Text(
-                                    text = stringResource(id = R.string.set_default_home),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textDecoration = TextDecoration.Underline,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (showFlashlight) {
+                                FlashlightToggleButton(
+                                    isOn = flashlightOn,
+                                    reducedMotion = reducedMotion,
+                                    onClick = onToggleFlashlight
                                 )
                             }
-                        } else {
-                            Spacer(modifier = Modifier.width(1.dp))
+                            if (batteryLabel != null) {
+                                Text(
+                                    text = batteryLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
 
                         if (onOpenCustomize != null) {
@@ -789,9 +910,27 @@ fun MinimalLauncherContent(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                 } else {
                     Spacer(modifier = Modifier.height(12.dp))
+                }
+
+                if (!isDefaultHome) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clickable(role = Role.Button, onClick = onRequestDefaultHome)
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.set_default_home),
+                            style = MaterialTheme.typography.bodyMedium,
+                            textDecoration = TextDecoration.Underline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
 
                 Row(
@@ -803,6 +942,7 @@ fun MinimalLauncherContent(
                         timeText = timeText,
                         dateText = dateText,
                         amPmText = amPmText,
+                        alarmText = alarmText,
                         clockSize = clockSize,
                         animateColon = animateClockColon,
                         reducedMotion = reducedMotion,
@@ -840,50 +980,180 @@ fun MinimalLauncherContent(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                Column(
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (showDividers) {
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outline
-                        )
-                    }
-                    apps.forEachIndexed { index, app ->
-                        val isLaunchingThis = launchingApp == app
-                        val isOtherLaunching = launchingApp != null && !isLaunchingThis
-                        val rowShakeTrigger = if (shakeEvent?.first == app) shakeEvent.second else 0
+                when (appLayout) {
+                    AppLayoutPreference.LIST -> {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (showDividers) {
+                                HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = MaterialTheme.colorScheme.outline
+                                )
+                            }
+                            apps.forEachIndexed { index, app ->
+                                val defaultLabel = stringResource(id = app.labelRes)
+                                val displayLabel = formatAppLabel(app, defaultLabel)
+                                val isLaunchingThis = launchingApp == app
+                                val isOtherLaunching = launchingApp != null && !isLaunchingThis
+                                val rowShakeTrigger = if (shakeEvent?.first == app) shakeEvent.second else 0
 
-                        LauncherAppRow(
-                            app = app,
-                            index = index,
-                            iconStyle = iconStyle,
-                            rowSpacing = rowSpacing,
-                            showRowArrow = showRowArrows,
-                            reducedMotion = reducedMotion,
-                            entranceTrigger = entranceTrigger,
-                            isLaunching = isLaunchingThis,
-                            isReceded = isOtherLaunching,
-                            shakeTrigger = rowShakeTrigger,
-                            onClick = { bounds ->
-                                if (onAppClickWithBounds != null) {
-                                    onAppClickWithBounds(app, bounds)
-                                } else {
-                                    onAppClick(app)
+                                LauncherAppRow(
+                                    app = app,
+                                    label = displayLabel,
+                                    index = index,
+                                    iconStyle = iconStyle,
+                                    alignment = appAlignment,
+                                    rowSpacing = rowSpacing,
+                                    showRowArrow = showRowArrows && appAlignment != AppAlignmentPreference.CENTER,
+                                    reducedMotion = reducedMotion,
+                                    entranceTrigger = entranceTrigger,
+                                    isLaunching = isLaunchingThis,
+                                    isReceded = isOtherLaunching,
+                                    shakeTrigger = rowShakeTrigger,
+                                    onClick = { bounds ->
+                                        if (onAppClickWithBounds != null) {
+                                            onAppClickWithBounds(app, bounds)
+                                        } else {
+                                            onAppClick(app)
+                                        }
+                                    },
+                                    onLongClick = onAppLongClick?.let { handler -> { handler(app) } }
+                                )
+                                if (showDividers) {
+                                    HorizontalDivider(
+                                        thickness = 1.dp,
+                                        color = MaterialTheme.colorScheme.outline
+                                    )
                                 }
-                            },
-                            onLongClick = onAppLongClick?.let { handler -> { handler(app) } }
-                        )
-                        if (showDividers) {
-                            HorizontalDivider(
-                                thickness = 1.dp,
-                                color = MaterialTheme.colorScheme.outline
-                            )
+                            }
+                        }
+                    }
+
+                    AppLayoutPreference.GRID_TWO_COLUMN -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            apps.chunked(2).forEachIndexed { rowIndex, pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    pair.forEachIndexed { colIndex, app ->
+                                        val index = rowIndex * 2 + colIndex
+                                        val defaultLabel = stringResource(id = app.labelRes)
+                                        val displayLabel = formatAppLabel(app, defaultLabel)
+                                        val isLaunchingThis = launchingApp == app
+                                        val isOtherLaunching = launchingApp != null && !isLaunchingThis
+                                        val tileShakeTrigger =
+                                            if (shakeEvent?.first == app) shakeEvent.second else 0
+
+                                        LauncherAppGridTile(
+                                            app = app,
+                                            label = displayLabel,
+                                            index = index,
+                                            iconStyle = iconStyle,
+                                            rowSpacing = rowSpacing,
+                                            showBorder = showDividers,
+                                            reducedMotion = reducedMotion,
+                                            entranceTrigger = entranceTrigger,
+                                            isLaunching = isLaunchingThis,
+                                            isReceded = isOtherLaunching,
+                                            shakeTrigger = tileShakeTrigger,
+                                            onClick = { bounds ->
+                                                if (onAppClickWithBounds != null) {
+                                                    onAppClickWithBounds(app, bounds)
+                                                } else {
+                                                    onAppClick(app)
+                                                }
+                                            },
+                                            onLongClick = onAppLongClick?.let { handler -> { handler(app) } },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FlashlightToggleButton(
+    isOn: Boolean,
+    reducedMotion: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val activeProgress by animateFloatAsState(
+        targetValue = if (isOn || isPressed) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 0)
+        } else {
+            tween(durationMillis = 100, easing = FastOutSlowInEasing)
+        },
+        label = "flashlightActive"
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.92f else 1f,
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 0)
+        } else {
+            tween(durationMillis = 100, easing = FastOutSlowInEasing)
+        },
+        label = "flashlightScale"
+    )
+
+    val bgColor = MaterialTheme.colorScheme.background
+    val fgColor = MaterialTheme.colorScheme.onBackground
+    val outlineColor = MaterialTheme.colorScheme.outline
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val borderColor = lerp(outlineColor, fgColor, activeProgress)
+    val iconTint = lerp(mutedColor, bgColor, activeProgress)
+    val description = stringResource(
+        id = if (isOn) R.string.flashlight_on else R.string.flashlight_off
+    )
+    val stateLabel = stringResource(id = if (isOn) R.string.option_on else R.string.option_off)
+
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .drawBehind {
+                drawRect(color = lerp(bgColor, fgColor, activeProgress))
+            }
+            .border(
+                width = 1.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(0.dp)
+            )
+            .semantics { stateDescription = stateLabel }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.ic_boring_flashlight),
+            contentDescription = description,
+            colorFilter = ColorFilter.tint(iconTint),
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 
@@ -951,8 +1221,10 @@ private fun CustomizeGearButton(
 @Composable
 private fun LauncherAppRow(
     app: LauncherApp,
+    label: String,
     index: Int,
     iconStyle: IconStylePreference,
+    alignment: AppAlignmentPreference,
     rowSpacing: RowSpacingPreference,
     showRowArrow: Boolean,
     reducedMotion: Boolean,
@@ -1027,40 +1299,14 @@ private fun LauncherAppRow(
     val bgColor = MaterialTheme.colorScheme.background
     val highlightSurface = MaterialTheme.colorScheme.surfaceVariant
     val iconTintColor = lerp(fgColor, bgColor, highlightProgress)
+    val horizontalArrangement = when (alignment) {
+        AppAlignmentPreference.LEFT -> Arrangement.spacedBy(18.dp, Alignment.Start)
+        AppAlignmentPreference.CENTER -> Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally)
+        AppAlignmentPreference.RIGHT -> Arrangement.spacedBy(18.dp, Alignment.End)
+    }
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { coords ->
-                rowBounds = coords.boundsInRoot()
-            }
-            .graphicsLayer {
-                val e = entrance.value
-                val rowAlpha = 1f - 0.60f * recedeProgress
-                val rowScale = 1f - 0.012f * recedeProgress
-                alpha = (0.88f + 0.12f * e) * rowAlpha
-                translationY = (1f - e) * slideOffsetPx
-                translationX = with(density) { shakeOffset.value.dp.toPx() }
-                scaleX = rowScale
-                scaleY = rowScale
-            }
-            .drawBehind {
-                if (highlightProgress > 0.001f) {
-                    drawRect(color = highlightSurface.copy(alpha = highlightProgress))
-                }
-            }
-            .heightIn(min = rowSpacing.minHeightDp.dp)
-            .combinedClickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = { onClick(rowBounds) },
-                onLongClick = onLongClick
-            )
-            .padding(horizontal = 4.dp, vertical = rowSpacing.verticalPaddingDp.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
+    @Composable
+    fun AppRowIcon() {
         when (iconStyle) {
             IconStylePreference.BOXED -> {
                 Box(
@@ -1110,30 +1356,278 @@ private fun LauncherAppRow(
 
             IconStylePreference.TEXT_ONLY -> Unit
         }
+    }
 
-        Text(
-            text = stringResource(id = app.labelRes),
-            style = MaterialTheme.typography.titleLarge,
-            color = fgColor,
-            modifier = Modifier
-                .weight(1f)
-                .graphicsLayer {
-                    translationX = labelShiftPx * highlightProgress
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                rowBounds = coords.boundsInRoot()
+            }
+            .graphicsLayer {
+                val e = entrance.value
+                val rowAlpha = 1f - 0.60f * recedeProgress
+                val rowScale = 1f - 0.012f * recedeProgress
+                alpha = (0.88f + 0.12f * e) * rowAlpha
+                translationY = (1f - e) * slideOffsetPx
+                translationX = with(density) { shakeOffset.value.dp.toPx() }
+                scaleX = rowScale
+                scaleY = rowScale
+            }
+            .drawBehind {
+                if (highlightProgress > 0.001f) {
+                    drawRect(color = highlightSurface.copy(alpha = highlightProgress))
                 }
-        )
+            }
+            .heightIn(min = rowSpacing.minHeightDp.dp)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = { onClick(rowBounds) },
+                onLongClick = onLongClick
+            )
+            .padding(horizontal = 4.dp, vertical = rowSpacing.verticalPaddingDp.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = horizontalArrangement
+    ) {
+        when (alignment) {
+            AppAlignmentPreference.LEFT -> {
+                AppRowIcon()
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = fgColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .graphicsLayer {
+                            translationX = labelShiftPx * highlightProgress
+                        }
+                )
+                if (showRowArrow) {
+                    MinimalArrowIndicator(
+                        color = fgColor,
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(16.dp)
+                            .graphicsLayer {
+                                alpha = 0.25f + 0.75f * highlightProgress
+                                translationX = arrowShiftPx * highlightProgress
+                            }
+                    )
+                }
+            }
 
-        if (showRowArrow) {
-            MinimalArrowIndicator(
-                color = fgColor,
-                modifier = Modifier
-                    .padding(end = 6.dp)
-                    .size(16.dp)
-                    .graphicsLayer {
-                        alpha = 0.25f + 0.75f * highlightProgress
-                        translationX = arrowShiftPx * highlightProgress
-                    }
+            AppAlignmentPreference.CENTER -> {
+                AppRowIcon()
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = fgColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            AppAlignmentPreference.RIGHT -> {
+                if (showRowArrow) {
+                    MinimalArrowIndicator(
+                        color = fgColor,
+                        modifier = Modifier
+                            .padding(start = 6.dp)
+                            .size(16.dp)
+                            .graphicsLayer {
+                                alpha = 0.25f + 0.75f * highlightProgress
+                                translationX = arrowShiftPx * highlightProgress
+                            }
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = fgColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier
+                        .weight(1f)
+                        .graphicsLayer {
+                            translationX = -labelShiftPx * highlightProgress
+                        }
+                )
+                AppRowIcon()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LauncherAppGridTile(
+    app: LauncherApp,
+    label: String,
+    index: Int,
+    iconStyle: IconStylePreference,
+    rowSpacing: RowSpacingPreference,
+    showBorder: Boolean,
+    reducedMotion: Boolean,
+    entranceTrigger: Int,
+    isLaunching: Boolean,
+    isReceded: Boolean,
+    shakeTrigger: Int,
+    onClick: (Rect?) -> Unit,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null
+) {
+    val density = LocalDensity.current
+    val slideOffsetPx = with(density) { 6.dp.toPx() }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val isHighlighted = isPressed || isLaunching
+
+    var tileBounds by remember { mutableStateOf<Rect?>(null) }
+
+    val entrance = remember { Animatable(1f) }
+    val shakeOffset = remember { Animatable(0f) }
+
+    LaunchedEffect(entranceTrigger) {
+        if (entranceTrigger == 0) {
+            entrance.snapTo(1f)
+        } else {
+            entrance.snapTo(0f)
+            if (index > 0) {
+                delay((index * 8L).coerceAtMost(64L))
+            }
+            entrance.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 150, easing = ExpoOutEasing)
             )
         }
+    }
+
+    LaunchedEffect(shakeTrigger) {
+        if (shakeTrigger > 0) {
+            val offsets = listOf(-8f, 7f, -5f, 3f, -1.5f, 0f)
+            for (target in offsets) {
+                shakeOffset.animateTo(
+                    targetValue = target,
+                    animationSpec = tween(durationMillis = 36, easing = FastOutSlowInEasing)
+                )
+            }
+        }
+    }
+
+    val highlightProgress by animateFloatAsState(
+        targetValue = if (isHighlighted) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 0)
+        } else {
+            tween(durationMillis = 110, easing = FastOutSlowInEasing)
+        },
+        label = "tileHighlight"
+    )
+    val recedeProgress by animateFloatAsState(
+        targetValue = if (isReceded) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 0)
+        } else {
+            tween(durationMillis = 120, easing = FastOutSlowInEasing)
+        },
+        label = "tileRecede"
+    )
+
+    val fgColor = MaterialTheme.colorScheme.onBackground
+    val bgColor = MaterialTheme.colorScheme.background
+    val outlineColor = MaterialTheme.colorScheme.outline
+    val highlightSurface = MaterialTheme.colorScheme.surfaceVariant
+    val iconTintColor = lerp(fgColor, bgColor, highlightProgress)
+    val borderColor = lerp(outlineColor, fgColor, highlightProgress)
+
+    Row(
+        modifier = modifier
+            .onGloballyPositioned { coords ->
+                tileBounds = coords.boundsInRoot()
+            }
+            .graphicsLayer {
+                val e = entrance.value
+                val rowAlpha = 1f - 0.60f * recedeProgress
+                val rowScale = (1f - 0.012f * recedeProgress) * (1f - 0.03f * highlightProgress)
+                alpha = (0.88f + 0.12f * e) * rowAlpha
+                translationY = (1f - e) * slideOffsetPx
+                translationX = with(density) { shakeOffset.value.dp.toPx() }
+                scaleX = rowScale
+                scaleY = rowScale
+            }
+            .drawBehind {
+                if (highlightProgress > 0.001f) {
+                    drawRect(color = highlightSurface.copy(alpha = highlightProgress))
+                }
+            }
+            .then(
+                if (showBorder) {
+                    Modifier.border(1.dp, borderColor, RoundedCornerShape(0.dp))
+                } else {
+                    Modifier
+                }
+            )
+            .heightIn(min = rowSpacing.minHeightDp.dp)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = { onClick(tileBounds) },
+                onLongClick = onLongClick
+            )
+            .padding(horizontal = 10.dp, vertical = rowSpacing.verticalPaddingDp.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        when (iconStyle) {
+            IconStylePreference.BOXED -> {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .drawBehind {
+                            if (highlightProgress > 0.001f) {
+                                drawRect(color = fgColor.copy(alpha = highlightProgress))
+                            }
+                        }
+                        .border(1.dp, fgColor, RoundedCornerShape(0.dp))
+                        .padding(7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = app.iconRes),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(iconTintColor),
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            IconStylePreference.PLAIN -> {
+                Image(
+                    painter = painterResource(id = app.iconRes),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(fgColor),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            IconStylePreference.TEXT_ONLY -> Unit
+        }
+
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = fgColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
@@ -1184,6 +1678,9 @@ private fun MinimalLauncherDarkPreview() {
         MinimalLauncherContent(
             timeText = "10:00",
             dateText = "Sat, Dec 19",
+            alarmText = "Alarm · Sun 7:30 AM",
+            showFlashlight = true,
+            batteryLabel = "84%",
             apps = LauncherApp.entries,
             weatherState = WeatherUiState.Ready(
                 WeatherSnapshot(
@@ -1194,6 +1691,7 @@ private fun MinimalLauncherDarkPreview() {
                     fetchedAtMillis = 0L
                 )
             ),
+            onOpenCustomize = {},
             onAppClick = {}
         )
     }
@@ -1210,6 +1708,8 @@ private fun MinimalLauncherLightPreview() {
         MinimalLauncherContent(
             timeText = "10:00",
             dateText = "Sat, Dec 19",
+            showFlashlight = true,
+            batteryLabel = "84%+",
             apps = LauncherApp.entries,
             weatherState = WeatherUiState.Ready(
                 WeatherSnapshot(
@@ -1220,6 +1720,7 @@ private fun MinimalLauncherLightPreview() {
                     fetchedAtMillis = 0L
                 )
             ),
+            onOpenCustomize = {},
             onAppClick = {}
         )
     }

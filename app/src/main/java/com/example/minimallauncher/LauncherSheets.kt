@@ -530,12 +530,63 @@ fun CustomizationSheet(
                 onSelect = { onUpdateSettings(settings.copy(dateStyle = it)) }
             )
 
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SettingSectionLabel(text = stringResource(id = R.string.setting_next_alarm))
+            MinimalSegmentedRow(
+                options = listOf(
+                    true to stringResource(id = R.string.option_on),
+                    false to stringResource(id = R.string.option_off)
+                ),
+                selected = settings.showNextAlarm,
+                onSelect = { onUpdateSettings(settings.copy(showNextAlarm = it)) }
+            )
+
             Spacer(modifier = Modifier.height(18.dp))
 
             // Layout & Style Section
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
             Spacer(modifier = Modifier.height(14.dp))
             SectionHeading(text = stringResource(id = R.string.setting_layout_section))
+
+            SettingSectionLabel(text = stringResource(id = R.string.setting_app_layout))
+            MinimalSegmentedRow(
+                options = listOf(
+                    AppLayoutPreference.LIST to stringResource(id = R.string.option_list),
+                    AppLayoutPreference.GRID_TWO_COLUMN to stringResource(id = R.string.option_grid)
+                ),
+                selected = settings.appLayout,
+                onSelect = { onUpdateSettings(settings.copy(appLayout = it)) }
+            )
+
+            if (settings.appLayout == AppLayoutPreference.LIST) {
+                Spacer(modifier = Modifier.height(12.dp))
+                SettingSectionLabel(text = stringResource(id = R.string.setting_app_alignment))
+                MinimalSegmentedRow(
+                    options = listOf(
+                        AppAlignmentPreference.LEFT to stringResource(id = R.string.option_left),
+                        AppAlignmentPreference.CENTER to stringResource(id = R.string.option_center),
+                        AppAlignmentPreference.RIGHT to stringResource(id = R.string.option_right)
+                    ),
+                    selected = settings.appAlignment,
+                    onSelect = { onUpdateSettings(settings.copy(appAlignment = it)) }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SettingSectionLabel(text = stringResource(id = R.string.setting_text_case))
+            MinimalSegmentedRow(
+                options = listOf(
+                    TextCasePreference.NORMAL to stringResource(id = R.string.option_case_normal),
+                    TextCasePreference.UPPERCASE to stringResource(id = R.string.option_case_upper),
+                    TextCasePreference.LOWERCASE to stringResource(id = R.string.option_case_lower)
+                ),
+                selected = settings.textCase,
+                onSelect = { onUpdateSettings(settings.copy(textCase = it)) }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             SettingSectionLabel(text = stringResource(id = R.string.setting_icon_style))
             MinimalSegmentedRow(
@@ -578,25 +629,58 @@ fun CustomizationSheet(
                         onSelect = { onUpdateSettings(settings.copy(showDividers = it)) }
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    SettingSectionLabel(text = stringResource(id = R.string.setting_row_arrows))
-                    MinimalSegmentedRow(
-                        options = listOf(
-                            true to stringResource(id = R.string.option_on),
-                            false to stringResource(id = R.string.option_off)
-                        ),
-                        selected = settings.showRowArrows,
-                        onSelect = { onUpdateSettings(settings.copy(showRowArrows = it)) }
-                    )
+                if (settings.appLayout == AppLayoutPreference.LIST) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        SettingSectionLabel(text = stringResource(id = R.string.setting_row_arrows))
+                        MinimalSegmentedRow(
+                            options = listOf(
+                                true to stringResource(id = R.string.option_on),
+                                false to stringResource(id = R.string.option_off)
+                            ),
+                            selected = settings.showRowArrows,
+                            onSelect = { onUpdateSettings(settings.copy(showRowArrows = it)) }
+                        )
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Widgets & Behavior Section
+            // Top Bar & Widgets Section
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
             Spacer(modifier = Modifier.height(14.dp))
             SectionHeading(text = stringResource(id = R.string.setting_widgets_section))
+
+            // Flashlight & Battery
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    SettingSectionLabel(text = stringResource(id = R.string.setting_flashlight))
+                    MinimalSegmentedRow(
+                        options = listOf(
+                            true to stringResource(id = R.string.option_on),
+                            false to stringResource(id = R.string.option_off)
+                        ),
+                        selected = settings.showFlashlightButton,
+                        onSelect = { onUpdateSettings(settings.copy(showFlashlightButton = it)) }
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    SettingSectionLabel(text = stringResource(id = R.string.setting_battery))
+                    MinimalSegmentedRow(
+                        options = listOf(
+                            true to stringResource(id = R.string.option_on),
+                            false to stringResource(id = R.string.option_off)
+                        ),
+                        selected = settings.showBatteryIndicator,
+                        onSelect = { onUpdateSettings(settings.copy(showBatteryIndicator = it)) }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Temperature Unit
             SettingSectionLabel(text = stringResource(id = R.string.setting_temp_unit))
@@ -686,6 +770,40 @@ fun CustomizationSheet(
             }
 
             Spacer(modifier = Modifier.height(18.dp))
+
+            // Gestures Section
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+            Spacer(modifier = Modifier.height(14.dp))
+            SectionHeading(text = stringResource(id = R.string.setting_gestures_section))
+
+            val swipeOptions = listOf(
+                SwipeAction.NONE to stringResource(id = R.string.option_swipe_none),
+                SwipeAction.CAMERA to stringResource(id = R.string.option_swipe_camera),
+                SwipeAction.PHONE to stringResource(id = R.string.option_swipe_phone),
+                SwipeAction.TEXT_MESSAGES to stringResource(id = R.string.option_swipe_messages),
+                SwipeAction.CONTACTS to stringResource(id = R.string.option_swipe_contacts),
+                SwipeAction.FLASHLIGHT to stringResource(id = R.string.option_swipe_flashlight),
+                SwipeAction.CUSTOMIZE to stringResource(id = R.string.option_swipe_customize)
+            )
+            SettingSectionLabel(text = stringResource(id = R.string.setting_swipe_left))
+            MinimalOptionGrid(
+                options = swipeOptions,
+                selected = settings.swipeLeftAction,
+                columns = 4,
+                onSelect = { onUpdateSettings(settings.copy(swipeLeftAction = it)) }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SettingSectionLabel(text = stringResource(id = R.string.setting_swipe_right))
+            MinimalOptionGrid(
+                options = swipeOptions,
+                selected = settings.swipeRightAction,
+                columns = 4,
+                onSelect = { onUpdateSettings(settings.copy(swipeRightAction = it)) }
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -716,7 +834,9 @@ fun CustomizationSheet(
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Home Screen Apps visibility & order
+            // Home Screen Apps visibility, renaming & order
+            var renamingApp by remember { mutableStateOf<LauncherApp?>(null) }
+            var renameDraft by remember { mutableStateOf("") }
             val visibleCount = settings.visibleApps.size
             SettingSectionLabel(text = stringResource(id = R.string.setting_home_apps))
             Spacer(modifier = Modifier.height(4.dp))
@@ -724,13 +844,18 @@ fun CustomizationSheet(
             settings.appOrder.forEachIndexed { index, app ->
                 val isVisible = app !in settings.hiddenApps
                 val canToggleVisibility = !isVisible || visibleCount > 1
+                val defaultAppLabel = stringResource(id = app.labelRes)
+                val currentCustomLabel = settings.customAppLabels[app]
+                val shownLabel = currentCustomLabel?.takeIf { it.isNotBlank() } ?: defaultAppLabel
+                val isRenamingThis = renamingApp == app
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 50.dp)
                         .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     MinimalActionPill(
                         label = if (isVisible) {
@@ -756,9 +881,8 @@ fun CustomizationSheet(
                         modifier = Modifier.size(18.dp)
                     )
 
-                    val appLabel = stringResource(id = app.labelRes)
                     Text(
-                        text = appLabel,
+                        text = shownLabel,
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (isVisible) {
                             MaterialTheme.colorScheme.onBackground
@@ -771,17 +895,87 @@ fun CustomizationSheet(
                     )
 
                     MinimalSquareIconButton(
+                        symbol = "Aa",
+                        description = stringResource(id = R.string.content_desc_rename_app, defaultAppLabel),
+                        enabled = true,
+                        onClick = {
+                            if (isRenamingThis) {
+                                renamingApp = null
+                            } else {
+                                renamingApp = app
+                                renameDraft = currentCustomLabel.orEmpty()
+                            }
+                        }
+                    )
+                    MinimalSquareIconButton(
                         symbol = "↑",
-                        description = stringResource(id = R.string.content_desc_move_up, appLabel),
+                        description = stringResource(id = R.string.content_desc_move_up, defaultAppLabel),
                         enabled = index > 0,
                         onClick = { onUpdateSettings(settings.withAppMoved(app, -1)) }
                     )
                     MinimalSquareIconButton(
                         symbol = "↓",
-                        description = stringResource(id = R.string.content_desc_move_down, appLabel),
+                        description = stringResource(id = R.string.content_desc_move_down, defaultAppLabel),
                         enabled = index < settings.appOrder.lastIndex,
                         onClick = { onUpdateSettings(settings.withAppMoved(app, 1)) }
                     )
+                }
+
+                if (isRenamingThis) {
+                    val saveRename = {
+                        onUpdateSettings(settings.withCustomAppLabel(app, renameDraft))
+                        renamingApp = null
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = renameDraft,
+                            onValueChange = {
+                                renameDraft = it.take(LauncherSettings.MAX_CUSTOM_LABEL_LENGTH)
+                            },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(id = R.string.rename_app_hint),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(0.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.onBackground,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                focusedTextColor = MaterialTheme.colorScheme.onBackground,
+                                unfocusedTextColor = MaterialTheme.colorScheme.onBackground,
+                                cursorColor = MaterialTheme.colorScheme.onBackground
+                            ),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Words,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { saveRename() }),
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (currentCustomLabel != null || renameDraft.isNotBlank()) {
+                            MinimalActionPill(
+                                label = stringResource(id = R.string.action_clear),
+                                selected = false,
+                                onClick = {
+                                    onUpdateSettings(settings.withCustomAppLabel(app, ""))
+                                    renamingApp = null
+                                }
+                            )
+                        }
+                        MinimalActionPill(
+                            label = stringResource(id = R.string.action_done),
+                            selected = true,
+                            onClick = saveRename
+                        )
+                    }
                 }
                 HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
             }
@@ -872,6 +1066,67 @@ private fun SettingSectionLabel(text: String) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(bottom = 6.dp)
     )
+}
+
+@Composable
+private fun <T> MinimalOptionGrid(
+    options: List<Pair<T, String>>,
+    selected: T,
+    columns: Int,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        options.chunked(columns).forEach { rowOptions ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                rowOptions.forEach { (value, label) ->
+                    val isSelected = value == selected
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 38.dp)
+                            .border(
+                                width = 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.onBackground
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                },
+                                shape = RoundedCornerShape(0.dp)
+                            )
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.onBackground else Color.Transparent
+                            )
+                            .semantics { this.selected = isSelected }
+                            .clickable(role = Role.Tab) { onSelect(value) }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.background
+                            } else {
+                                MaterialTheme.colorScheme.onBackground
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                repeat(columns - rowOptions.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
 }
 
 @Composable
