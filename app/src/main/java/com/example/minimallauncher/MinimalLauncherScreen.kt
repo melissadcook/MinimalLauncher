@@ -121,7 +121,6 @@ import java.time.ZoneId
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -186,7 +185,7 @@ fun MinimalLauncherScreen(
     var shakeCounter by remember { mutableIntStateOf(0) }
     var shakeEvent by remember { mutableStateOf<Pair<LauncherApp, Int>?>(null) }
 
-    val weatherRefreshChannel = remember { Channel<Boolean>(Channel.CONFLATED) }
+    val weatherRefreshSignal = remember { WeatherRefreshSignal() }
     var lastFetchFailed by remember { mutableStateOf(false) }
     var lastFailedAtElapsedMs by remember { mutableLongStateOf(0L) }
     var weatherState by remember {
@@ -226,14 +225,14 @@ fun MinimalLauncherScreen(
         }
     }
 
-    val requestWeatherCheck: () -> Unit = remember(weatherRefreshChannel) {
-        { weatherRefreshChannel.trySend(false) }
+    val requestWeatherCheck: () -> Unit = remember(weatherRefreshSignal) {
+        { weatherRefreshSignal.request(force = false) }
     }
 
-    val requestForceWeatherRefresh: () -> Unit = remember(weatherRefreshChannel) {
+    val requestForceWeatherRefresh: () -> Unit = remember(weatherRefreshSignal) {
         {
             lastFailedAtElapsedMs = 0L
-            weatherRefreshChannel.trySend(true)
+            weatherRefreshSignal.request(force = true)
         }
     }
 
@@ -634,7 +633,8 @@ fun MinimalLauncherScreen(
     LaunchedEffect(settings.showWeatherWidget) {
         if (!settings.showWeatherWidget) return@LaunchedEffect
         requestWeatherCheck()
-        for (forceRefresh in weatherRefreshChannel) {
+        while (true) {
+            val forceRefresh = weatherRefreshSignal.awaitNext()
             val currentCached = (weatherState as? WeatherUiState.Ready)?.snapshot
                 ?: WeatherRepository.loadCached(context)
 
