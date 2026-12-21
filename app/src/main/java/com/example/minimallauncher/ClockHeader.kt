@@ -157,7 +157,7 @@ internal fun ClockHeader(
 
     Column(modifier = headerModifier) {
         Row(
-            modifier = Modifier.heightIn(min = 52.dp),
+            modifier = Modifier.heightIn(min = 58.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {

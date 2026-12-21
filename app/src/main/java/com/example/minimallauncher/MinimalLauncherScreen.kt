@@ -41,8 +41,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -937,7 +939,9 @@ fun MinimalLauncherContent(
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Top
                 ) {
@@ -950,6 +954,7 @@ fun MinimalLauncherContent(
                         animateColon = animateClockColon,
                         reducedMotion = reducedMotion,
                         entranceTrigger = entranceTrigger,
+                        modifier = Modifier.fillMaxHeight(),
                         onClick = onClockClick,
                         onLongClick = onOpenCustomize
                     )
@@ -963,7 +968,9 @@ fun MinimalLauncherContent(
                             formatTemperature = formatTemperature,
                             onClick = onWeatherWidgetClick,
                             onLongClick = onWeatherWidgetLongClick,
-                            modifier = Modifier.weight(1f, fill = false)
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .fillMaxHeight()
                         )
                     }
                 }
@@ -1038,7 +1045,9 @@ fun MinimalLauncherContent(
                         ) {
                             apps.chunked(2).forEachIndexed { rowIndex, pair ->
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Min),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     pair.forEachIndexed { colIndex, app ->
@@ -1070,7 +1079,9 @@ fun MinimalLauncherContent(
                                                 }
                                             },
                                             onLongClick = onAppLongClick?.let { handler -> { handler(app) } },
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
                                         )
                                     }
                                     if (pair.size == 1) {
@@ -1549,7 +1560,7 @@ private fun LauncherAppGridTile(
     val iconTintColor = lerp(fgColor, bgColor, highlightProgress)
     val borderColor = lerp(outlineColor, fgColor, highlightProgress)
 
-    Row(
+    Column(
         modifier = modifier
             .onGloballyPositioned { coords ->
                 tileBounds = coords.boundsInRoot()
@@ -1576,7 +1587,7 @@ private fun LauncherAppGridTile(
                     Modifier
                 }
             )
-            .heightIn(min = rowSpacing.minHeightDp.dp)
+            .heightIn(min = (rowSpacing.minHeightDp + 12).dp)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -1584,22 +1595,22 @@ private fun LauncherAppGridTile(
                 onClick = { onClick(tileBounds) },
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 8.dp, vertical = rowSpacing.verticalPaddingDp.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 10.dp, vertical = (rowSpacing.verticalPaddingDp + 2).dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)
     ) {
         when (iconStyle) {
             IconStylePreference.BOXED -> {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(32.dp)
                         .drawBehind {
                             if (highlightProgress > 0.001f) {
                                 drawRect(color = fgColor.copy(alpha = highlightProgress))
                             }
                         }
                         .border(1.dp, fgColor, RoundedCornerShape(0.dp))
-                        .padding(6.dp),
+                        .padding(7.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
@@ -1616,7 +1627,7 @@ private fun LauncherAppGridTile(
                     painter = painterResource(id = app.iconRes),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(fgColor),
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
 
@@ -1625,15 +1636,12 @@ private fun LauncherAppGridTile(
 
         Text(
             text = label,
-            style = if (iconStyle == IconStylePreference.TEXT_ONLY) {
-                MaterialTheme.typography.bodyLarge
-            } else {
-                MaterialTheme.typography.bodyMedium
-            },
+            style = MaterialTheme.typography.bodySmall,
             color = fgColor,
-            maxLines = 2,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }

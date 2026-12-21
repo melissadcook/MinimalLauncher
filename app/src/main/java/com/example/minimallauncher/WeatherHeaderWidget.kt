@@ -179,7 +179,7 @@ internal fun WeatherHeaderWidget(
             )
     ) {
         Row(
-            modifier = Modifier.heightIn(min = 52.dp),
+            modifier = Modifier.heightIn(min = 58.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
