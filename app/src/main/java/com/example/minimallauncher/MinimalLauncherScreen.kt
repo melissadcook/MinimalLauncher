@@ -24,12 +24,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -80,9 +83,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -656,6 +661,11 @@ fun MinimalLauncherScreen(
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
             showCustomizationSheet = true
         },
+        swipeLeftAction = settings.swipeLeftAction,
+        swipeRightAction = settings.swipeRightAction,
+        onSwipeThresholdCrossed = {
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
+        },
         onSwipeLeft = if (settings.swipeLeftAction != SwipeAction.NONE) {
             { executeSwipeAction(settings.swipeLeftAction) }
         } else {
@@ -920,32 +930,96 @@ fun MinimalLauncherContent(
     onManageContacts: () -> Unit = {},
     onAppLongClick: ((LauncherApp) -> Unit)? = null,
     onOpenCustomize: (() -> Unit)? = null,
+    swipeLeftAction: SwipeAction = SwipeAction.NONE,
+    swipeRightAction: SwipeAction = SwipeAction.NONE,
+    onSwipeThresholdCrossed: () -> Unit = {},
     onSwipeLeft: (() -> Unit)? = null,
     onSwipeRight: (() -> Unit)? = null,
     onAppClickWithBounds: ((LauncherApp, Rect?) -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 72.dp.toPx() }
+    val maxSwipePreviewPx = with(density) { 116.dp.toPx() }
     val currentSwipeLeft by rememberUpdatedState(onSwipeLeft)
     val currentSwipeRight by rememberUpdatedState(onSwipeRight)
+    val currentThresholdHaptic by rememberUpdatedState(onSwipeThresholdCrossed)
     val hasHorizontalSwipe = onSwipeLeft != null || onSwipeRight != null
 
+    val swipeDragAnim = remember { Animatable(0f) }
+    val swipeScope = rememberCoroutineScope()
+
+    // Single shared Animatable driving all architectural hairline divider sweeps in 1 coroutine.
+    val dividerSweep = remember { Animatable(1f) }
+    LaunchedEffect(entranceTrigger) {
+        if (entranceTrigger == 0) {
+            dividerSweep.snapTo(1f)
+        } else {
+            dividerSweep.snapTo(0.25f)
+            dividerSweep.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 260, easing = ExpoOutEasing)
+            )
+        }
+    }
+
     val swipeModifier = if (hasHorizontalSwipe) {
-        Modifier.pointerInput(swipeThresholdPx) {
-            var totalDragX = 0f
+        Modifier.pointerInput(swipeThresholdPx, maxSwipePreviewPx) {
+            var rawDragX = 0f
+            var crossedThreshold = false
             detectHorizontalDragGestures(
-                onDragStart = { totalDragX = 0f },
-                onHorizontalDrag = { _, dragAmount -> totalDragX += dragAmount },
-                onDragCancel = { totalDragX = 0f },
-                onDragEnd = {
-                    if (abs(totalDragX) >= swipeThresholdPx) {
-                        if (totalDragX < 0f) {
-                            currentSwipeLeft?.invoke()
-                        } else {
-                            currentSwipeRight?.invoke()
-                        }
+                onDragStart = {
+                    rawDragX = 0f
+                    crossedThreshold = false
+                },
+                onHorizontalDrag = { _, dragAmount ->
+                    rawDragX += dragAmount
+                    val effectiveDrag = when {
+                        rawDragX < 0f && currentSwipeLeft != null -> rawDragX.coerceAtLeast(-maxSwipePreviewPx)
+                        rawDragX > 0f && currentSwipeRight != null -> rawDragX.coerceAtMost(maxSwipePreviewPx)
+                        else -> 0f
                     }
-                    totalDragX = 0f
+                    val nowCrossed = abs(effectiveDrag) >= swipeThresholdPx
+                    if (nowCrossed && !crossedThreshold) {
+                        crossedThreshold = true
+                        currentThresholdHaptic()
+                    } else if (!nowCrossed && crossedThreshold) {
+                        crossedThreshold = false
+                    }
+                    swipeScope.launch { swipeDragAnim.snapTo(effectiveDrag) }
+                },
+                onDragCancel = {
+                    rawDragX = 0f
+                    crossedThreshold = false
+                    swipeScope.launch {
+                        swipeDragAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        )
+                    }
+                },
+                onDragEnd = {
+                    val finalDrag = swipeDragAnim.value
+                    val triggeredLeft = finalDrag <= -swipeThresholdPx && currentSwipeLeft != null
+                    val triggeredRight = finalDrag >= swipeThresholdPx && currentSwipeRight != null
+                    rawDragX = 0f
+                    crossedThreshold = false
+                    swipeScope.launch {
+                        swipeDragAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        )
+                    }
+                    if (triggeredLeft) {
+                        currentSwipeLeft?.invoke()
+                    } else if (triggeredRight) {
+                        currentSwipeRight?.invoke()
+                    }
                 }
             )
         }
@@ -1100,11 +1174,13 @@ fun MinimalLauncherContent(
 
                 when (appLayout) {
                     AppLayoutPreference.LIST -> {
+                        val totalDividers = (apps.size + 1).coerceAtLeast(1)
                         Column(modifier = Modifier.fillMaxWidth()) {
                             if (showDividers) {
-                                HorizontalDivider(
-                                    thickness = 1.dp,
-                                    color = MaterialTheme.colorScheme.outline
+                                ArchitecturalHairlineDivider(
+                                    progressProvider = {
+                                        staggeredSweep(dividerSweep.value, 0, totalDividers)
+                                    }
                                 )
                             }
                             apps.forEachIndexed { index, app ->
@@ -1137,9 +1213,10 @@ fun MinimalLauncherContent(
                                     onLongClick = onAppLongClick?.let { handler -> { handler(app) } }
                                 )
                                 if (showDividers) {
-                                    HorizontalDivider(
-                                        thickness = 1.dp,
-                                        color = MaterialTheme.colorScheme.outline
+                                    ArchitecturalHairlineDivider(
+                                        progressProvider = {
+                                            staggeredSweep(dividerSweep.value, index + 1, totalDividers)
+                                        }
                                     )
                                 }
                             }
@@ -1201,7 +1278,113 @@ fun MinimalLauncherContent(
                     }
                 }
             }
+
+            // Kinetic edge indicator for horizontal swipe shortcuts (zero-overhead when idle).
+            val dragPx = swipeDragAnim.value
+            if (abs(dragPx) > 6f) {
+                val isSwipingLeft = dragPx < 0f
+                val activeAction = if (isSwipingLeft) swipeLeftAction else swipeRightAction
+                if (activeAction != SwipeAction.NONE) {
+                    val progress = (abs(dragPx) / swipeThresholdPx).coerceIn(0f, 1f)
+                    val armed = abs(dragPx) >= swipeThresholdPx
+                    SwipeEdgeIndicator(
+                        action = activeAction,
+                        progress = progress,
+                        armed = armed,
+                        fromRightEdge = isSwipingLeft,
+                        modifier = Modifier
+                            .align(if (isSwipingLeft) Alignment.CenterEnd else Alignment.CenterStart)
+                            .padding(horizontal = 16.dp)
+                    )
+                }
+            }
         }
+    }
+}
+
+private fun staggeredSweep(master: Float, index: Int, total: Int): Float {
+    if (master >= 0.999f) return 1f
+    val staggerWindow = 0.35f
+    val start = if (total > 1) (index.toFloat() / (total - 1)) * staggerWindow else 0f
+    return ((master - start) / (1f - staggerWindow)).coerceIn(0.2f, 1f)
+}
+
+@Composable
+private fun ArchitecturalHairlineDivider(
+    progressProvider: () -> Float,
+    modifier: Modifier = Modifier
+) {
+    HorizontalDivider(
+        thickness = 1.dp,
+        color = MaterialTheme.colorScheme.outline,
+        modifier = modifier.graphicsLayer {
+            scaleX = progressProvider()
+            transformOrigin = TransformOrigin(0f, 0.5f)
+        }
+    )
+}
+
+@Composable
+private fun SwipeEdgeIndicator(
+    action: SwipeAction,
+    progress: Float,
+    armed: Boolean,
+    fromRightEdge: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val labelRes = when (action) {
+        SwipeAction.NONE -> return
+        SwipeAction.CAMERA -> R.string.option_swipe_camera
+        SwipeAction.PHONE -> R.string.option_swipe_phone
+        SwipeAction.TEXT_MESSAGES -> R.string.option_swipe_messages
+        SwipeAction.CONTACTS -> R.string.option_swipe_contacts
+        SwipeAction.FLASHLIGHT -> R.string.option_swipe_flashlight
+        SwipeAction.CUSTOMIZE -> R.string.option_swipe_customize
+    }
+    val iconRes = when (action) {
+        SwipeAction.NONE -> return
+        SwipeAction.CAMERA -> R.drawable.ic_boring_camera
+        SwipeAction.PHONE -> R.drawable.ic_boring_phone
+        SwipeAction.TEXT_MESSAGES -> R.drawable.ic_boring_messages
+        SwipeAction.CONTACTS -> R.drawable.ic_boring_contacts
+        SwipeAction.FLASHLIGHT -> R.drawable.ic_boring_flashlight
+        SwipeAction.CUSTOMIZE -> R.drawable.ic_boring_settings
+    }
+    val fgColor = MaterialTheme.colorScheme.onBackground
+    val bgColor = MaterialTheme.colorScheme.background
+    val containerColor = if (armed) fgColor else bgColor
+    val contentColor = if (armed) bgColor else fgColor
+    val slidePx = with(LocalDensity.current) { 24.dp.toPx() }
+
+    Row(
+        modifier = modifier
+            .graphicsLayer {
+                alpha = progress
+                val offset = (1f - progress) * slidePx
+                translationX = if (fromRightEdge) offset else -offset
+                val s = 0.92f + 0.08f * progress
+                scaleX = s
+                scaleY = s
+            }
+            .background(containerColor)
+            .border(1.dp, fgColor, RoundedCornerShape(0.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Image(
+            painter = painterResource(id = iconRes),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(contentColor),
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = stringResource(id = labelRes),
+            style = MaterialTheme.typography.bodySmall,
+            color = contentColor,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -1225,11 +1408,14 @@ private fun FlashlightToggleButton(
         label = "flashlightActive"
     )
     val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.92f else 1f,
+        targetValue = if (isPressed) 0.88f else 1f,
         animationSpec = if (reducedMotion) {
             tween(durationMillis = 0)
         } else {
-            tween(durationMillis = 100, easing = FastOutSlowInEasing)
+            spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
         },
         label = "flashlightScale"
     )
@@ -1334,7 +1520,11 @@ private fun CustomizeGearButton(
             painter = painterResource(id = R.drawable.ic_boring_settings),
             contentDescription = stringResource(id = R.string.customize_button),
             colorFilter = ColorFilter.tint(iconTint),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    rotationZ = 45f * pressProgress
+                }
         )
     }
 }
@@ -1499,6 +1689,20 @@ private fun LauncherAppRow(
             .drawBehind {
                 if (highlightProgress > 0.001f) {
                     drawRect(color = highlightSurface.copy(alpha = highlightProgress))
+                    // Crisp Swiss architectural tick mark growing vertically from center on press.
+                    val tickWidth = 2.dp.toPx()
+                    val tickHeight = size.height * 0.56f * highlightProgress
+                    val tickTop = (size.height - tickHeight) / 2f
+                    val tickLeft = if (alignment == AppAlignmentPreference.RIGHT) {
+                        size.width - tickWidth
+                    } else {
+                        0f
+                    }
+                    drawRect(
+                        color = fgColor.copy(alpha = highlightProgress),
+                        topLeft = Offset(tickLeft, tickTop),
+                        size = Size(tickWidth, tickHeight)
+                    )
                 }
             }
             .heightIn(min = rowSpacing.minHeightDp.dp)
@@ -1686,6 +1890,15 @@ private fun LauncherAppGridTile(
             .drawBehind {
                 if (highlightProgress > 0.001f) {
                     drawRect(color = highlightSurface.copy(alpha = highlightProgress))
+                    // Crisp horizontal architectural tick growing from bottom center on press.
+                    val tickHeight = 2.dp.toPx()
+                    val tickWidth = size.width * 0.45f * highlightProgress
+                    val tickLeft = (size.width - tickWidth) / 2f
+                    drawRect(
+                        color = fgColor.copy(alpha = highlightProgress),
+                        topLeft = Offset(tickLeft, size.height - tickHeight),
+                        size = Size(tickWidth, tickHeight)
+                    )
                 }
             }
             .then(

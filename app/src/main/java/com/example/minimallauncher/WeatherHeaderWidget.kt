@@ -157,11 +157,13 @@ internal fun WeatherHeaderWidget(
     val tempStyle = MaterialTheme.typography.displayMedium.copy(
         fontSize = 26.sp,
         lineHeight = 34.sp,
-        fontWeight = FontWeight.Normal
+        fontWeight = FontWeight.Normal,
+        fontFeatureSettings = "tnum"
     )
 
     Column(
         horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.SpaceBetween,
         modifier = modifier
             .onGloballyPositioned { coords ->
                 widgetBounds = coords.boundsInRoot()
@@ -247,28 +249,30 @@ internal fun WeatherHeaderWidget(
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Column(horizontalAlignment = Alignment.End) {
+            Spacer(modifier = Modifier.height(4.dp))
 
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.End,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
 
-        Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-        Box(
-            modifier = Modifier
-                .width(28.dp)
-                .height(1.5.dp)
-                .graphicsLayer {
-                    scaleX = accentSweep.value
-                    transformOrigin = TransformOrigin(1f, 0.5f)
-                }
-                .background(fgColor)
-        )
+            Box(
+                modifier = Modifier
+                    .width(28.dp)
+                    .height(1.5.dp)
+                    .graphicsLayer {
+                        scaleX = accentSweep.value
+                        transformOrigin = TransformOrigin(1f, 0.5f)
+                    }
+                    .background(fgColor)
+            )
+        }
     }
 }

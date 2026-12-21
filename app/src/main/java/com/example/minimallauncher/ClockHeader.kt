@@ -155,7 +155,10 @@ internal fun ClockHeader(
         baseModifier
     }
 
-    Column(modifier = headerModifier) {
+    Column(
+        modifier = headerModifier,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
         Row(
             modifier = Modifier.heightIn(min = 58.dp),
             verticalAlignment = Alignment.Bottom,
@@ -179,37 +182,39 @@ internal fun ClockHeader(
                 )
             }
         }
-        if (dateText.isNotBlank()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = dateText,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false
+        Column {
+            if (dateText.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = dateText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            if (!alarmText.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = alarmText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .width(28.dp)
+                    .height(1.5.dp)
+                    .graphicsLayer {
+                        scaleX = accentSweep.value
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
+                    .background(MaterialTheme.colorScheme.onBackground)
             )
         }
-        if (!alarmText.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = alarmText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                maxLines = 1,
-                softWrap = false
-            )
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        Box(
-            modifier = Modifier
-                .width(28.dp)
-                .height(1.5.dp)
-                .graphicsLayer {
-                    scaleX = accentSweep.value
-                    transformOrigin = TransformOrigin(0f, 0.5f)
-                }
-                .background(MaterialTheme.colorScheme.onBackground)
-        )
     }
 }
 
@@ -232,7 +237,8 @@ private fun RollingClockText(
     val effectiveScale = clockSize.scale * widthFactor
     val clockStyle = baseDisplayStyle.copy(
         fontSize = (baseDisplayStyle.fontSize.value * effectiveScale).sp,
-        lineHeight = (baseDisplayStyle.lineHeight.value * effectiveScale).sp
+        lineHeight = (baseDisplayStyle.lineHeight.value * effectiveScale).sp,
+        fontFeatureSettings = "tnum"
     )
     val colonAlpha = if (animateColon && !reducedMotion) {
         val infiniteTransition = rememberInfiniteTransition(label = "clockColon")
