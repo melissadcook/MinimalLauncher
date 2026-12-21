@@ -49,7 +49,8 @@ class MinimalLauncherUiTest {
         composeRule.onNodeWithText("10:00").assertIsDisplayed()
         composeRule.onNodeWithText("Sat, Dec 19").assertIsDisplayed()
         composeRule.onNodeWithText("-4°").assertIsDisplayed()
-        composeRule.onNodeWithText("Regina · Mainly Clear").assertIsDisplayed()
+        composeRule.onNodeWithText("Mainly Clear").assertIsDisplayed()
+        composeRule.onNodeWithText("Regina").assertIsDisplayed()
 
         composeRule.onNodeWithText("Text Messages").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Maps").assertIsDisplayed().performClick()

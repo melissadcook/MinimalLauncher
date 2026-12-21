@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -118,6 +119,7 @@ internal fun WeatherHeaderWidget(
 
     val bgColor = MaterialTheme.colorScheme.background
     val fgColor = MaterialTheme.colorScheme.onBackground
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val iconColor = lerp(fgColor, bgColor, pressProgress)
 
     val snapshot = (weatherState as? WeatherUiState.Ready)?.snapshot
@@ -140,20 +142,42 @@ internal fun WeatherHeaderWidget(
     }
     val tempLabel = snapshot?.let { formatTemperature(it.temperatureC) } ?: "--°"
     val iconRes = snapshot?.conditionType?.iconRes ?: R.drawable.ic_boring_weather
-    val subtitle = when (weatherState) {
+
+    val primaryLine: String
+    val secondaryLine: String?
+    when (weatherState) {
         is WeatherUiState.Ready -> {
-            val city = weatherState.snapshot.locationName
-            val cond = weatherState.snapshot.condition
+            val cond = weatherState.snapshot.condition.trim()
+            val city = weatherState.snapshot.locationName.trim()
             when {
-                city.isNotBlank() && cond.isNotBlank() -> "$city · $cond"
-                cond.isNotBlank() -> cond
-                city.isNotBlank() -> city
-                else -> stringResource(id = R.string.weather_source_label)
+                cond.isNotBlank() && city.isNotBlank() -> {
+                    primaryLine = cond
+                    secondaryLine = city
+                }
+                cond.isNotBlank() -> {
+                    primaryLine = cond
+                    secondaryLine = null
+                }
+                city.isNotBlank() -> {
+                    primaryLine = city
+                    secondaryLine = null
+                }
+                else -> {
+                    primaryLine = stringResource(id = R.string.weather_source_label)
+                    secondaryLine = null
+                }
             }
         }
-        WeatherUiState.Loading -> stringResource(id = R.string.weather_loading)
-        WeatherUiState.Unavailable -> stringResource(id = R.string.weather_unavailable)
+        WeatherUiState.Loading -> {
+            primaryLine = stringResource(id = R.string.weather_loading)
+            secondaryLine = null
+        }
+        WeatherUiState.Unavailable -> {
+            primaryLine = stringResource(id = R.string.weather_unavailable)
+            secondaryLine = null
+        }
     }
+
     val tempStyle = MaterialTheme.typography.displayMedium.copy(
         fontSize = 26.sp,
         lineHeight = 34.sp,
@@ -165,6 +189,7 @@ internal fun WeatherHeaderWidget(
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.SpaceBetween,
         modifier = modifier
+            .widthIn(max = 176.dp)
             .onGloballyPositioned { coords ->
                 widgetBounds = coords.boundsInRoot()
             }
@@ -250,16 +275,28 @@ internal fun WeatherHeaderWidget(
         }
 
         Column(horizontalAlignment = Alignment.End) {
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
             Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = primaryLine,
+                style = MaterialTheme.typography.bodySmall,
+                color = mutedColor,
                 textAlign = TextAlign.End,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+
+            if (!secondaryLine.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = secondaryLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = mutedColor.copy(alpha = 0.72f),
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
