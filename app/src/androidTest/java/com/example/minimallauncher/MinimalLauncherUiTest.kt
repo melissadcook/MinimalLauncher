@@ -201,4 +201,51 @@ class MinimalLauncherUiTest {
         assertEquals(AppLayoutPreference.LIST, currentSettings.appLayout)
         assertEquals(TextCasePreference.NORMAL, currentSettings.textCase)
     }
+
+    @Test
+    fun appShortcutsSheetDisplaysAppActionsAndRunsCallbacks() {
+        var recordVideoClicked = false
+        var flashlightClicked = false
+        var moveToTopClicked = false
+
+        composeRule.setContent {
+            MinimalLauncherTheme(darkTheme = true) {
+                AppShortcutsSheet(
+                    app = LauncherApp.CAMERA,
+                    settings = LauncherSettings(),
+                    contacts = emptyList(),
+                    flashlightAvailable = true,
+                    flashlightOn = false,
+                    onDismiss = {},
+                    onOpenApp = {},
+                    onNewMessage = {},
+                    onOpenKeypad = {},
+                    onNewContact = {},
+                    onMapsSearch = {},
+                    onTakePhoto = {},
+                    onRecordVideo = { recordVideoClicked = true },
+                    onToggleFlashlight = { flashlightClicked = true },
+                    onNewCalendarEvent = {},
+                    onOpenCalendarToday = {},
+                    onRefreshWeather = {},
+                    onToggleTempUnit = {},
+                    onCallContact = {},
+                    onMessageContact = {},
+                    onOpenSpeedDial = {},
+                    onMoveToTop = { moveToTopClicked = true },
+                    onRenameApp = {},
+                    onHideApp = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Take Photo").assertIsDisplayed()
+        composeRule.onNodeWithText("Record Video").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Turn flashlight on").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("↑ Top").assertIsDisplayed().performClick()
+
+        assertTrue(recordVideoClicked)
+        assertTrue(flashlightClicked)
+        assertTrue(moveToTopClicked)
+    }
 }

@@ -54,6 +54,10 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="vnd.android.cursor.dir/contact" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.INSERT" />
+            <data android:mimeType="vnd.android.cursor.dir/raw_contact" />
+        </intent>
         <package android:name="com.google.android.contacts" />
         <package android:name="com.android.contacts" />
         <package android:name="com.samsung.android.app.contacts" />
@@ -70,6 +74,9 @@
         <!-- Camera -->
         <intent>
             <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.VIDEO_CAMERA" />
         </intent>
         <package android:name="com.google.android.GoogleCamera" />
         <package android:name="com.android.camera2" />
@@ -97,6 +104,10 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="content" android:host="com.android.calendar" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.INSERT" />
+            <data android:mimeType="vnd.android.cursor.dir/event" />
         </intent>
         <package android:name="com.google.android.calendar" />
         <package android:name="com.android.calendar" />

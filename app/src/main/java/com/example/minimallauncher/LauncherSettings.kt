@@ -164,6 +164,15 @@ data class LauncherSettings(
         return copy(customAppLabels = updated)
     }
 
+    fun withAppMovedToTop(app: LauncherApp): LauncherSettings {
+        val currentIndex = appOrder.indexOf(app)
+        if (currentIndex <= 0) return this
+        val updated = appOrder.toMutableList()
+        updated.removeAt(currentIndex)
+        updated.add(0, app)
+        return copy(appOrder = updated)
+    }
+
     fun withAppMoved(app: LauncherApp, delta: Int): LauncherSettings {
         val currentIndex = appOrder.indexOf(app)
         if (currentIndex < 0) return this

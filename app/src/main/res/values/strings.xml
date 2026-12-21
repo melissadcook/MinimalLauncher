@@ -120,4 +120,24 @@
     <string name="action_cancel">Cancel</string>
     <string name="action_reset_defaults">Reset to defaults</string>
     <string name="action_confirm_reset">Tap again to reset</string>
+    <string name="shortcut_open_app">Open %1$s</string>
+    <string name="shortcut_new_message">New Message</string>
+    <string name="shortcut_text_contact">Text %1$s</string>
+    <string name="shortcut_call_contact">Call %1$s</string>
+    <string name="shortcut_manage_favorites">Manage Favorites</string>
+    <string name="shortcut_open_keypad">Open Keypad</string>
+    <string name="shortcut_new_contact">New Contact</string>
+    <string name="shortcut_maps_search">Search a Place</string>
+    <string name="shortcut_maps_transit">Nearby Transit</string>
+    <string name="shortcut_maps_food">Nearby Food</string>
+    <string name="shortcut_take_photo">Take Photo</string>
+    <string name="shortcut_record_video">Record Video</string>
+    <string name="shortcut_new_event">New Event</string>
+    <string name="shortcut_calendar_today">Open Today</string>
+    <string name="shortcut_refresh_weather">Refresh Weather Now</string>
+    <string name="shortcut_switch_fahrenheit">Switch to °F</string>
+    <string name="shortcut_switch_celsius">Switch to °C</string>
+    <string name="shortcut_move_to_top">↑ Top</string>
+    <string name="shortcut_rename">Rename</string>
+    <string name="shortcut_hide_from_home">Hide</string>
 </resources>

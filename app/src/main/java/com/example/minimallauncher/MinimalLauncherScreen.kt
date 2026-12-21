@@ -150,9 +150,15 @@ fun MinimalLauncherScreen(
         )
     }
 
+    var shortcutSheetAppName by rememberSaveable { mutableStateOf<String?>(null) }
+    val shortcutSheetApp = shortcutSheetAppName?.let { raw ->
+        LauncherApp.entries.firstOrNull { it.name == raw }
+    }
+
     val needsFlashlight = settings.showFlashlightButton ||
         settings.swipeLeftAction == SwipeAction.FLASHLIGHT ||
-        settings.swipeRightAction == SwipeAction.FLASHLIGHT
+        settings.swipeRightAction == SwipeAction.FLASHLIGHT ||
+        shortcutSheetApp == LauncherApp.CAMERA
     val flashlightState = rememberFlashlightState(enabled = needsFlashlight)
     val batteryStatus = rememberBatteryStatus(enabled = settings.showBatteryIndicator)
     val nextAlarmMillis = rememberNextAlarmMillis(enabled = settings.showNextAlarm)
@@ -379,6 +385,7 @@ fun MinimalLauncherScreen(
     LaunchedEffect(homePressSignal) {
         if (homePressSignal > 0) {
             speedDialSheetModeName = null
+            shortcutSheetAppName = null
             showCustomizationSheet = false
             if (scrollState.value > 0) {
                 scrollState.animateScrollTo(0)
@@ -642,18 +649,8 @@ fun MinimalLauncherScreen(
             requestForceWeatherRefresh()
         },
         onAppLongClick = { app ->
-            when (app) {
-                LauncherApp.TEXT_MESSAGES -> {
-                    triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
-                    speedDialSheetModeName = SpeedDialMode.MESSAGES.name
-                }
-                LauncherApp.PHONE,
-                LauncherApp.CONTACTS -> {
-                    triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
-                    speedDialSheetModeName = SpeedDialMode.PHONE.name
-                }
-                else -> Unit
-            }
+            triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
+            shortcutSheetAppName = app.name
         },
         onOpenCustomize = {
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -682,6 +679,117 @@ fun MinimalLauncherScreen(
         onAppClickWithBounds = launchAppAction,
         modifier = modifier
     )
+
+    val activeShortcutApp = shortcutSheetApp
+    if (activeShortcutApp != null) {
+        val runShortcutLaunch: (LauncherApp, () -> Boolean) -> Unit = { targetApp, launcher ->
+            shortcutSheetAppName = null
+            if (canLaunchNow()) {
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                if (!launcher()) {
+                    val label = resources.getString(targetApp.labelRes)
+                    showSnackbar(resources.getString(R.string.app_not_available, label))
+                }
+            }
+        }
+
+        AppShortcutsSheet(
+            app = activeShortcutApp,
+            settings = settings,
+            contacts = speedDialContacts,
+            flashlightAvailable = flashlightState.isAvailable,
+            flashlightOn = flashlightState.isOn,
+            onDismiss = { shortcutSheetAppName = null },
+            onOpenApp = {
+                shortcutSheetAppName = null
+                launchAppAction(activeShortcutApp, null)
+            },
+            onNewMessage = {
+                runShortcutLaunch(LauncherApp.TEXT_MESSAGES) {
+                    AppLauncher.launchNewMessage(context)
+                }
+            },
+            onOpenKeypad = {
+                runShortcutLaunch(LauncherApp.PHONE) {
+                    AppLauncher.launchDialKeypad(context)
+                }
+            },
+            onNewContact = {
+                runShortcutLaunch(LauncherApp.CONTACTS) {
+                    AppLauncher.launchNewContact(context)
+                }
+            },
+            onMapsSearch = { query ->
+                runShortcutLaunch(LauncherApp.MAPS) {
+                    AppLauncher.launchMapsQuery(context, query)
+                }
+            },
+            onTakePhoto = {
+                shortcutSheetAppName = null
+                launchAppAction(LauncherApp.CAMERA, null)
+            },
+            onRecordVideo = {
+                runShortcutLaunch(LauncherApp.CAMERA) {
+                    AppLauncher.launchVideoCamera(context)
+                }
+            },
+            onToggleFlashlight = {
+                toggleFlashlight()
+            },
+            onNewCalendarEvent = {
+                runShortcutLaunch(LauncherApp.CALENDAR) {
+                    AppLauncher.launchNewCalendarEvent(context)
+                }
+            },
+            onOpenCalendarToday = {
+                runShortcutLaunch(LauncherApp.CALENDAR) {
+                    AppLauncher.launchCalendarToday(context)
+                }
+            },
+            onRefreshWeather = {
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                shortcutSheetAppName = null
+                requestForceWeatherRefresh()
+            },
+            onToggleTempUnit = {
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                val nextUnit = if (settings.tempUnit == TempUnit.CELSIUS) {
+                    TempUnit.FAHRENHEIT
+                } else {
+                    TempUnit.CELSIUS
+                }
+                onUpdateSettings(settings.copy(tempUnit = nextUnit))
+                shortcutSheetAppName = null
+            },
+            onCallContact = { contact ->
+                shortcutSheetAppName = null
+                callContact(contact)
+            },
+            onMessageContact = { contact ->
+                shortcutSheetAppName = null
+                messageContact(contact)
+            },
+            onOpenSpeedDial = { mode ->
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                shortcutSheetAppName = null
+                speedDialSheetModeName = mode.name
+            },
+            onMoveToTop = {
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                onUpdateSettings(settings.withAppMovedToTop(activeShortcutApp))
+                shortcutSheetAppName = null
+            },
+            onRenameApp = { newLabel ->
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                onUpdateSettings(settings.withCustomAppLabel(activeShortcutApp, newLabel))
+            },
+            onHideApp = {
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                onUpdateSettings(settings.withAppVisibilityToggled(activeShortcutApp))
+                shortcutSheetAppName = null
+            }
+        )
+    }
 
     val activeSpeedDialMode = speedDialSheetMode
     if (activeSpeedDialMode != null) {

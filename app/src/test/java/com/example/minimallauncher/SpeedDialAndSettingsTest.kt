@@ -114,6 +114,11 @@ class SpeedDialAndSettingsTest {
         assertEquals(LauncherApp.MAPS, moved.appOrder[0])
         assertEquals(LauncherApp.TEXT_MESSAGES, moved.appOrder[1])
 
+        val movedToTop = initial.withAppMovedToTop(LauncherApp.WEATHER)
+        assertEquals(LauncherApp.WEATHER, movedToTop.appOrder[0])
+        assertEquals(LauncherApp.TEXT_MESSAGES, movedToTop.appOrder[1])
+        assertEquals(movedToTop, movedToTop.withAppMovedToTop(LauncherApp.WEATHER))
+
         // Hiding all apps except one still leaves that last app protected.
         var current = initial
         for (app in LauncherApp.entries.dropLast(1)) {

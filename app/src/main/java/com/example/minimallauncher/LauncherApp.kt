@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.AlarmClock
@@ -80,6 +81,70 @@ object AppLauncher {
             add(Intent(AlarmClock.ACTION_SHOW_ALARMS))
         }
         return launchCandidates(context, candidates, launchOptions)
+    }
+
+    fun launchNewMessage(context: Context): Boolean {
+        val candidates = listOf(
+            Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", "", null)),
+            Intent(Intent.ACTION_VIEW, Uri.fromParts("sms", "", null))
+        ) + buildCandidateIntents(context, LauncherApp.TEXT_MESSAGES)
+        return launchCandidates(context, candidates, null)
+    }
+
+    fun launchDialKeypad(context: Context): Boolean {
+        val candidates = listOf(
+            Intent(Intent.ACTION_DIAL)
+        ) + buildCandidateIntents(context, LauncherApp.PHONE)
+        return launchCandidates(context, candidates, null)
+    }
+
+    fun launchNewContact(context: Context): Boolean {
+        val insert = Intent(ContactsContract.Intents.Insert.ACTION).apply {
+            type = ContactsContract.RawContacts.CONTENT_TYPE
+        }
+        val candidates = listOf(
+            insert,
+            Intent(Intent.ACTION_INSERT, ContactsContract.Contacts.CONTENT_URI)
+        ) + buildCandidateIntents(context, LauncherApp.CONTACTS)
+        return launchCandidates(context, candidates, null)
+    }
+
+    fun launchMapsQuery(context: Context, query: String): Boolean {
+        val uri = if (query.isBlank()) {
+            "geo:0,0?q=".toUri()
+        } else {
+            "geo:0,0?q=${Uri.encode(query)}".toUri()
+        }
+        val candidates = listOf(
+            Intent(Intent.ACTION_VIEW, uri).setPackage("com.google.android.apps.maps"),
+            Intent(Intent.ACTION_VIEW, uri)
+        ) + buildCandidateIntents(context, LauncherApp.MAPS)
+        return launchCandidates(context, candidates, null)
+    }
+
+    fun launchVideoCamera(context: Context): Boolean {
+        val candidates = listOf(
+            Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA)
+        ) + buildCandidateIntents(context, LauncherApp.CAMERA)
+        return launchCandidates(context, candidates, null)
+    }
+
+    fun launchNewCalendarEvent(context: Context): Boolean {
+        val candidates = listOf(
+            Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
+                .setPackage("com.google.android.calendar"),
+            Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
+        ) + buildCandidateIntents(context, LauncherApp.CALENDAR)
+        return launchCandidates(context, candidates, null)
+    }
+
+    fun launchCalendarToday(context: Context): Boolean {
+        val todayUri = CalendarContract.CONTENT_URI.buildUpon().appendPath("time").build()
+        val candidates = listOf(
+            Intent(Intent.ACTION_VIEW, todayUri).setPackage("com.google.android.calendar"),
+            Intent(Intent.ACTION_VIEW, todayUri)
+        ) + buildCandidateIntents(context, LauncherApp.CALENDAR)
+        return launchCandidates(context, candidates, null)
     }
 
     internal fun launchCandidates(
