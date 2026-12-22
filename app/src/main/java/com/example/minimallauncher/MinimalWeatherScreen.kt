@@ -133,14 +133,34 @@ fun MinimalWeatherScreen(
     var isSearchingOnline by remember { mutableStateOf(false) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasLocationPermission = granted || WeatherRepository.hasLocationPermission(context)
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        WeatherRepository.markLocationPermissionPrompted(context)
+        hasLocationPermission = WeatherRepository.hasLocationPermission(context)
         if (hasLocationPermission) {
             activeLocation = WeatherLocation.CURRENT_LOCATION
             WeatherLocationsRepository.saveActiveLocation(context, WeatherLocation.CURRENT_LOCATION)
             forceNextRefresh = true
             refreshNonce += 1
+        }
+    }
+
+    // Automatically request location once on first Weather open so the app and home widget
+    // immediately detect the phone's real city instead of relying on the timezone fallback.
+    LaunchedEffect(activeLocation.isCurrentLocation, hasLocationPermission) {
+        if (activeLocation.isCurrentLocation &&
+            !hasLocationPermission &&
+            !WeatherRepository.hasPromptedLocationPermission(context)
+        ) {
+            WeatherRepository.markLocationPermissionPrompted(context)
+            runCatching {
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                        Manifest.permission.ACCESS_FINE_LOCATION
+                    )
+                )
+            }
         }
     }
 
@@ -153,6 +173,10 @@ fun MinimalWeatherScreen(
         val cached = withContext(Dispatchers.IO) {
             WeatherRepository.loadCachedDetail(context, location)
         }
+        val needsGpsUpgrade = location.isCurrentLocation &&
+            hasLocationPermission &&
+            cached != null &&
+            !cached.usedDeviceGps
         val needsEnrichment = cached != null &&
             cached.sourceName == "Environment Canada" &&
             (cached.aqhi == null || (cached.alerts.isNotEmpty() && cached.alerts.all { it.detailText.isNullOrBlank() }))
@@ -160,7 +184,7 @@ fun MinimalWeatherScreen(
         if (cached != null) {
             detailState = WeatherDetailUiState.Ready(
                 report = cached,
-                isRefreshing = force || WeatherRepository.isStale(cached.snapshot) || needsEnrichment,
+                isRefreshing = force || needsGpsUpgrade || WeatherRepository.isStale(cached.snapshot) || needsEnrichment,
                 isOfflineFallback = false
             )
             onSnapshotUpdated(cached.snapshot)
@@ -168,7 +192,7 @@ fun MinimalWeatherScreen(
             detailState = WeatherDetailUiState.Loading
         }
 
-        if (!force && cached != null && !WeatherRepository.isStale(cached.snapshot) && !needsEnrichment) {
+        if (!force && !needsGpsUpgrade && cached != null && !WeatherRepository.isStale(cached.snapshot) && !needsEnrichment) {
             return@LaunchedEffect
         }
 
@@ -302,7 +326,12 @@ fun MinimalWeatherScreen(
         onRequestLocationPermission = {
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
             runCatching {
-                locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                        Manifest.permission.ACCESS_FINE_LOCATION
+                    )
+                )
             }
         },
         onOpenExternalWeather = {
@@ -383,11 +412,18 @@ fun MinimalWeatherContent(
     val headerSubtitle = when {
         showLocationPicker -> null
         activeLocation.isCurrentLocation -> {
-            val prov = (detailState as? WeatherDetailUiState.Ready)?.report?.provinceCode
-            if (!prov.isNullOrBlank()) {
-                stringResource(id = R.string.weather_current_location_province, prov)
-            } else {
-                stringResource(id = R.string.weather_current_location)
+            val ready = (detailState as? WeatherDetailUiState.Ready)?.report
+            val prov = ready?.provinceCode
+            val usingGps = hasLocationPermission && (ready?.usedDeviceGps != false)
+            when {
+                usingGps && !prov.isNullOrBlank() ->
+                    stringResource(id = R.string.weather_gps_location_province, prov)
+                usingGps ->
+                    stringResource(id = R.string.weather_gps_location)
+                !prov.isNullOrBlank() ->
+                    stringResource(id = R.string.weather_current_location_province, prov)
+                else ->
+                    stringResource(id = R.string.weather_current_location)
             }
         }
         else -> activeLocation.province.takeIf { it.isNotBlank() }
@@ -459,10 +495,12 @@ fun MinimalWeatherContent(
                     WeatherReportBody(
                         report = detailState.report,
                         isOfflineFallback = detailState.isOfflineFallback,
+                        showEnableGpsBanner = activeLocation.isCurrentLocation && !hasLocationPermission,
                         tempUnit = tempUnit,
                         use24Hour = use24Hour,
                         reducedMotion = reducedMotion,
                         formatTemp = formatTemp,
+                        onRequestLocationPermission = onRequestLocationPermission,
                         onOpenLocationPicker = onOpenLocationPicker,
                         onOpenExternalWeather = onOpenExternalWeather,
                         fgColor = fgColor,
@@ -623,10 +661,12 @@ private fun WeatherTopBar(
 private fun WeatherReportBody(
     report: WeatherDetailReport,
     isOfflineFallback: Boolean,
+    showEnableGpsBanner: Boolean,
     tempUnit: TempUnit,
     use24Hour: Boolean,
     reducedMotion: Boolean,
     formatTemp: (Int) -> String,
+    onRequestLocationPermission: () -> Unit,
     onOpenLocationPicker: () -> Unit,
     onOpenExternalWeather: () -> Unit,
     fgColor: Color,
@@ -651,6 +691,33 @@ private fun WeatherReportBody(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
+        if (showEnableGpsBanner) {
+            item(key = "gps_banner") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, outlineColor, RoundedCornerShape(0.dp))
+                        .clickable(role = Role.Button, onClick = onRequestLocationPermission)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(id = R.string.weather_enable_gps_prompt),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mutedColor,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = stringResource(id = R.string.weather_allow_gps),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = fgColor
+                    )
+                }
+            }
+        }
+
         // 1. Official Environment Canada Weather Warnings & Alerts
         if (report.alerts.isNotEmpty()) {
             item(key = "alerts") {

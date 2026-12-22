@@ -213,7 +213,8 @@ class WeatherParserAndroidTest {
             alerts = merged,
             hourly = listOf(HourlyForecastItem("2026-12-22T04:00:00Z", -5, "Snow", WeatherConditionType.SNOW, 80)),
             periods = listOf(ForecastPeriod("Tonight", "Snow", "Heavy snow tonight.", WeatherConditionType.SNOW, -10, false)),
-            aqhi = aqhi
+            aqhi = aqhi,
+            usedDeviceGps = true
         )
         val serialized = WeatherRepository.serializeDetailReport(report)
         val restored = WeatherRepository.deserializeDetailReport(serialized)
@@ -222,5 +223,6 @@ class WeatherParserAndroidTest {
         assertEquals(report.feelsLikeC, restored.feelsLikeC)
         assertEquals("Heavy snow and blowing snow expected.", restored.alerts[0].detailText)
         assertEquals("2", restored.aqhi?.displayNumber)
+        assertEquals(true, restored.usedDeviceGps)
     }
 }

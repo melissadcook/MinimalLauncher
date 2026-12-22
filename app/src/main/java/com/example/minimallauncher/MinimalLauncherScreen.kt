@@ -1,5 +1,6 @@
 package com.example.minimallauncher
 
+import android.Manifest
 import android.app.Activity
 import android.app.ActivityOptions
 import android.content.ActivityNotFoundException
@@ -405,6 +406,21 @@ fun MinimalLauncherScreen(
         SpeedDialRepository.save(context, updated)
     }
 
+    var lastLocationPermissionGranted by remember {
+        mutableStateOf(WeatherRepository.hasLocationPermission(context))
+    }
+
+    val homeLocationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        WeatherRepository.markLocationPermissionPrompted(context)
+        val nowGranted = WeatherRepository.hasLocationPermission(context)
+        lastLocationPermissionGranted = nowGranted
+        if (nowGranted) {
+            requestForceWeatherRefresh()
+        }
+    }
+
     val homeRoleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -579,7 +595,14 @@ fun MinimalLauncherScreen(
                     }
 
                     if (currentShowWeather) {
-                        requestWeatherCheck()
+                        val nowHasLocation = WeatherRepository.hasLocationPermission(context)
+                        if (nowHasLocation && !lastLocationPermissionGranted) {
+                            lastLocationPermissionGranted = true
+                            requestForceWeatherRefresh()
+                        } else {
+                            lastLocationPermissionGranted = nowHasLocation
+                            requestWeatherCheck()
+                        }
                     }
                 }
                 else -> Unit
@@ -681,6 +704,26 @@ fun MinimalLauncherScreen(
         if (!isDefaultHome && !hasAutoPrompted) {
             hasAutoPrompted = true
             requestDefaultHome(false)
+        }
+    }
+
+    // Once Default Home is settled, prompt once for coarse location so the Home screen weather
+    // widget and Minimal Weather automatically detect the phone's real city.
+    LaunchedEffect(isDefaultHome, settings.showWeatherWidget) {
+        if (isDefaultHome &&
+            settings.showWeatherWidget &&
+            !WeatherRepository.hasLocationPermission(context) &&
+            !WeatherRepository.hasPromptedLocationPermission(context)
+        ) {
+            WeatherRepository.markLocationPermissionPrompted(context)
+            runCatching {
+                homeLocationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                        Manifest.permission.ACCESS_FINE_LOCATION
+                    )
+                )
+            }
         }
     }
 

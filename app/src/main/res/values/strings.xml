@@ -219,6 +219,9 @@
     <string name="weather_locations_title">Locations</string>
     <string name="weather_current_location">Current Location</string>
     <string name="weather_current_location_province">Current · %1$s</string>
+    <string name="weather_gps_location">Auto GPS</string>
+    <string name="weather_gps_location_province">Auto GPS · %1$s</string>
+    <string name="weather_enable_gps_prompt">Using time zone city. Enable GPS to auto-detect location.</string>
     <string name="weather_refresh_desc">Refresh weather</string>
     <string name="weather_section_hourly">Next 24 Hours</string>
     <string name="weather_section_forecast">7-Day Forecast</string>

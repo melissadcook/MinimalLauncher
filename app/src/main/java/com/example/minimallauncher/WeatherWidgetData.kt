@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
 import android.net.ConnectivityManager
@@ -11,6 +12,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.CancellationSignal
 import androidx.annotation.DrawableRes
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
@@ -33,10 +35,12 @@ import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -152,7 +156,8 @@ data class WeatherDetailReport(
     val hourly: List<HourlyForecastItem> = emptyList(),
     val periods: List<ForecastPeriod> = emptyList(),
     val aqhi: AqhiReading? = null,
-    val sourceName: String = "Environment Canada"
+    val sourceName: String = "Environment Canada",
+    val usedDeviceGps: Boolean = false
 ) {
     val todayHighC: Int?
         get() = periods.firstOrNull { it.isHigh && it.temperatureC != null }?.temperatureC
@@ -186,7 +191,8 @@ internal data class WeatherCoordinates(
     val latitude: Double,
     val longitude: Double,
     val fallbackCity: String,
-    val stationId: String? = null
+    val stationId: String? = null,
+    val isFromDeviceGps: Boolean = false
 )
 
 /**
@@ -1005,22 +1011,45 @@ object WeatherRepository {
     private const val KEY_STATION_ID = "station_id"
     private const val KEY_STATION_LAT = "station_lat"
     private const val KEY_STATION_LON = "station_lon"
+    private const val KEY_LAST_GPS_LAT = "last_gps_lat"
+    private const val KEY_LAST_GPS_LON = "last_gps_lon"
+    private const val KEY_LOCATION_PROMPTED = "location_permission_prompted_v1"
 
     internal const val STALE_MS = 5L * 60L * 1000L
     internal const val FAILURE_RETRY_COOLDOWN_MS = 30L * 1000L
-    private const val LOCATION_MAX_AGE_MS = 10L * 60L * 1000L
-    private const val STATION_REUSE_THRESHOLD_DEG = 0.12
+    private const val LOCATION_MAX_AGE_MS = 5L * 60L * 1000L
+    private const val STATION_REUSE_THRESHOLD_DEG = 0.10
     private const val CONNECT_TIMEOUT_MS = 7000
     private const val READ_TIMEOUT_MS = 8000
-    private const val MAX_RESPONSE_BYTES = 768 * 1024
+    private const val MAX_RESPONSE_BYTES = 1024 * 1024
 
     fun hasLocationPermission(context: Context): Boolean {
         return runCatching {
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.ACCESS_COARSE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
+            ) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
+    }
+
+    fun hasPromptedLocationPermission(context: Context): Boolean {
+        return runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_LOCATION_PROMPTED, false)
+        }.getOrDefault(false)
+    }
+
+    fun markLocationPermissionPrompted(context: Context) {
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit { putBoolean(KEY_LOCATION_PROMPTED, true) }
+        }
     }
 
     fun hasActiveInternet(context: Context): Boolean {
@@ -1173,13 +1202,14 @@ object WeatherRepository {
                     resolved.latitude,
                     resolved.longitude
                 )
-                resolved.copy(stationId = cachedStation)
+                resolved.copy(stationId = cachedStation ?: resolved.stationId)
             } else {
                 WeatherCoordinates(
                     latitude = location.latitude,
                     longitude = location.longitude,
                     fallbackCity = location.name,
-                    stationId = location.id
+                    stationId = location.id,
+                    isFromDeviceGps = false
                 )
             }
 
@@ -1195,10 +1225,17 @@ object WeatherRepository {
                         coords.longitude
                     )
                 }
-                primary
+                primary.copy(usedDeviceGps = coords.isFromDeviceGps)
             } else {
                 coroutineContext.ensureActive()
-                fetchDetailFromOpenMeteoGem(coords)
+                val resolvedCityName = if (coords.isFromDeviceGps) {
+                    resolveCityNameViaGeocoder(appContext, coords.latitude, coords.longitude)
+                        ?: coords.fallbackCity
+                } else {
+                    coords.fallbackCity
+                }
+                fetchDetailFromOpenMeteoGem(coords.copy(fallbackCity = resolvedCityName))
+                    ?.copy(usedDeviceGps = coords.isFromDeviceGps)
             } ?: return@withContext null
 
             if (!includeSecondaryFeeds || baseReport.sourceName != "Environment Canada") {
@@ -1282,7 +1319,7 @@ object WeatherRepository {
             val url = String.format(
                 Locale.US,
                 "https://api.weather.gc.ca/collections/citypageweather-realtime/items" +
-                    "?bbox=%.4f,%.4f,%.4f,%.4f&limit=6&f=json",
+                    "?bbox=%.4f,%.4f,%.4f,%.4f&limit=12&f=json",
                 minLon,
                 minLat,
                 maxLon,
@@ -1416,10 +1453,13 @@ object WeatherRepository {
         if (bestLastKnown != null &&
             abs(System.currentTimeMillis() - bestLastKnown.time) < LOCATION_MAX_AGE_MS
         ) {
+            saveLastKnownGpsCoords(context, bestLastKnown.latitude, bestLastKnown.longitude)
             return WeatherCoordinates(
                 latitude = bestLastKnown.latitude,
                 longitude = bestLastKnown.longitude,
-                fallbackCity = fallback.fallbackCity
+                fallbackCity = fallback.fallbackCity,
+                stationId = null,
+                isFromDeviceGps = true
             )
         }
 
@@ -1431,15 +1471,66 @@ object WeatherRepository {
         }
 
         val chosen = fresh ?: bestLastKnown
-        return if (chosen != null) {
-            WeatherCoordinates(
+        if (chosen != null) {
+            saveLastKnownGpsCoords(context, chosen.latitude, chosen.longitude)
+            return WeatherCoordinates(
                 latitude = chosen.latitude,
                 longitude = chosen.longitude,
-                fallbackCity = fallback.fallbackCity
+                fallbackCity = fallback.fallbackCity,
+                stationId = null,
+                isFromDeviceGps = true
+            )
+        }
+
+        // If location providers temporarily return null (e.g. cold boot indoors), reuse our last
+        // real GPS coordinates instead of snapping back to the timezone capital city.
+        val persistedGps = loadLastKnownGpsCoords(context)
+        return if (persistedGps != null) {
+            WeatherCoordinates(
+                latitude = persistedGps.first,
+                longitude = persistedGps.second,
+                fallbackCity = fallback.fallbackCity,
+                stationId = null,
+                isFromDeviceGps = true
             )
         } else {
             fallback
         }
+    }
+
+    private fun saveLastKnownGpsCoords(context: Context, lat: Double, lon: Double) {
+        if (!isValidCoordinates(lat, lon)) return
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit {
+                    putString(KEY_LAST_GPS_LAT, lat.toString())
+                    putString(KEY_LAST_GPS_LON, lon.toString())
+                }
+        }
+    }
+
+    private fun loadLastKnownGpsCoords(context: Context): Pair<Double, Double>? {
+        return runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val lat = prefs.getString(KEY_LAST_GPS_LAT, null)?.toDoubleOrNull() ?: return null
+            val lon = prefs.getString(KEY_LAST_GPS_LON, null)?.toDoubleOrNull() ?: return null
+            if (isValidCoordinates(lat, lon)) lat to lon else null
+        }.getOrNull()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveCityNameViaGeocoder(context: Context, lat: Double, lon: Double): String? {
+        if (!isValidCoordinates(lat, lon)) return null
+        if (!Geocoder.isPresent()) return null
+        return runCatching {
+            val geocoder = Geocoder(context, Locale.getDefault())
+            val addresses = geocoder.getFromLocation(lat, lon, 1)
+            val addr = addresses?.firstOrNull()
+            addr?.locality?.takeIf { it.isNotBlank() }
+                ?: addr?.subAdminArea?.takeIf { it.isNotBlank() }
+                ?: addr?.adminArea?.takeIf { it.isNotBlank() }
+        }.getOrNull()
     }
 
     internal fun isValidCoordinates(latitude: Double, longitude: Double): Boolean {
@@ -1492,36 +1583,82 @@ object WeatherRepository {
         locationManager: LocationManager
     ): Location? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        val provider = when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                isProviderEnabledSafe(locationManager, LocationManager.FUSED_PROVIDER) ->
-                LocationManager.FUSED_PROVIDER
-            isProviderEnabledSafe(locationManager, LocationManager.NETWORK_PROVIDER) ->
-                LocationManager.NETWORK_PROVIDER
-            isProviderEnabledSafe(locationManager, LocationManager.GPS_PROVIDER) ->
-                LocationManager.GPS_PROVIDER
-            else -> return null
-        }
+        val hasFine = runCatching {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
 
-        return withTimeoutOrNull(4500L) {
-            suspendCancellableCoroutine { cont ->
-                val signal = CancellationSignal()
-                cont.invokeOnCancellation { runCatching { signal.cancel() } }
-                try {
-                    locationManager.getCurrentLocation(
-                        provider,
-                        signal,
-                        context.mainExecutor
-                    ) { location ->
-                        if (cont.isActive) {
-                            cont.resume(location)
+        val candidates = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                isProviderEnabledSafe(locationManager, LocationManager.FUSED_PROVIDER)
+            ) {
+                add(LocationManager.FUSED_PROVIDER)
+            }
+            if (isProviderEnabledSafe(locationManager, LocationManager.NETWORK_PROVIDER)) {
+                add(LocationManager.NETWORK_PROVIDER)
+            }
+            if (hasFine && isProviderEnabledSafe(locationManager, LocationManager.GPS_PROVIDER)) {
+                add(LocationManager.GPS_PROVIDER)
+            }
+        }
+        if (candidates.isEmpty()) return null
+
+        // Race all enabled providers in parallel and cancel the rest the instant the first valid
+        // fix arrives, so indoor Wi-Fi/cell and rural/emulator GPS both succeed quickly.
+        return withTimeoutOrNull(5500L) {
+            coroutineScope {
+                val winner = CompletableDeferred<Location?>()
+                val signals = mutableListOf<CancellationSignal>()
+                val jobs = candidates.map { provider ->
+                    val signal = CancellationSignal()
+                    signals.add(signal)
+                    launch {
+                        val loc = requestSingleProviderApi30(context, locationManager, provider, signal)
+                        if (loc != null && isValidCoordinates(loc.latitude, loc.longitude)) {
+                            winner.complete(loc)
                         }
                     }
-                } catch (_: SecurityException) {
-                    if (cont.isActive) cont.resume(null)
-                } catch (_: RuntimeException) {
-                    if (cont.isActive) cont.resume(null)
                 }
+                launch {
+                    jobs.forEach { it.join() }
+                    winner.complete(null)
+                }
+                try {
+                    winner.await()
+                } finally {
+                    signals.forEach { runCatching { it.cancel() } }
+                    jobs.forEach { it.cancel() }
+                }
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    @SuppressLint("MissingPermission")
+    private suspend fun requestSingleProviderApi30(
+        context: Context,
+        locationManager: LocationManager,
+        provider: String,
+        signal: CancellationSignal
+    ): Location? {
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { runCatching { signal.cancel() } }
+            try {
+                locationManager.getCurrentLocation(
+                    provider,
+                    signal,
+                    context.mainExecutor
+                ) { location ->
+                    if (cont.isActive) {
+                        cont.resume(location)
+                    }
+                }
+            } catch (_: SecurityException) {
+                if (cont.isActive) cont.resume(null)
+            } catch (_: RuntimeException) {
+                if (cont.isActive) cont.resume(null)
             }
         }
     }
@@ -1582,6 +1719,7 @@ object WeatherRepository {
             report.normalHighC?.let { put("normalHighC", it) }
             report.normalLowC?.let { put("normalLowC", it) }
             put("sourceName", report.sourceName)
+            put("usedDeviceGps", report.usedDeviceGps)
         }
 
         report.aqhi?.let { aqhi ->
@@ -1786,7 +1924,8 @@ object WeatherRepository {
                 hourly = hourly,
                 periods = periods,
                 aqhi = aqhi,
-                sourceName = root.optString("sourceName").ifBlank { "Environment Canada" }
+                sourceName = root.optString("sourceName").ifBlank { "Environment Canada" },
+                usedDeviceGps = root.optBoolean("usedDeviceGps", false)
             )
         } catch (_: JSONException) {
             null
