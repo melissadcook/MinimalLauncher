@@ -134,4 +134,12 @@ class ContactsRepositoryTest {
         assertEquals(listOf(ContactAccount.DEVICE), offlineOnly)
         assertEquals(ContactAccount.DEVICE, ContactsRepository.selectPreferredAccount(offlineOnly))
     }
+
+    @Test
+    fun extractsAsciiSectionLetterForAccentedCanadianNames() {
+        assertEquals("E", ContactsRepository.extractSectionLetter("Émile Tremblay"))
+        assertEquals("C", ContactsRepository.extractSectionLetter("Çetin"))
+        assertEquals("A", ContactsRepository.extractSectionLetter("Álex"))
+        assertEquals("#", ContactsRepository.extractSectionLetter("411 Info"))
+    }
 }

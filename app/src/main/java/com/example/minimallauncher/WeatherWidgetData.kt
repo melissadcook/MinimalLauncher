@@ -26,8 +26,9 @@ import java.net.URLEncoder
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.OffsetDateTime
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
+import java.time.ZonedDateTime
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.coroutines.coroutineContext
@@ -610,20 +611,23 @@ object EnvironmentCanadaWeatherParser {
         }
     }
 
+    private val CITY_PARENS_REGEX = Regex("\\s*\\([^)]*\\)$")
+
     internal fun mergeAlertDetails(
         cityAlerts: List<WeatherAlert>,
         detailedAlerts: List<WeatherAlert>
     ): List<WeatherAlert> {
         if (detailedAlerts.isEmpty()) return cityAlerts
         if (cityAlerts.isEmpty()) return detailedAlerts
+        val allowTypeOnlyFallback = cityAlerts.size == 1 && detailedAlerts.size == 1
         return cityAlerts.map { base ->
             val baseLower = base.title.lowercase(Locale.US)
             val matched = detailedAlerts.firstOrNull { detail ->
                 val detailLower = detail.title.lowercase(Locale.US)
                 detailLower.contains(baseLower) ||
                     baseLower.contains(detailLower) ||
-                    base.type.equals(detail.type, ignoreCase = true)
-            } ?: detailedAlerts.firstOrNull()
+                    (allowTypeOnlyFallback && base.type.equals(detail.type, ignoreCase = true))
+            }
             if (matched != null) {
                 base.copy(
                     detailText = matched.detailText ?: base.detailText,
@@ -652,7 +656,7 @@ object EnvironmentCanadaWeatherParser {
                     if (!seen.add(id.lowercase(Locale.US))) continue
                     val rawName = extractLocalizedString(props.opt("name")).orEmpty()
                     if (rawName.isEmpty()) continue
-                    val cleanName = rawName.replace(Regex("\\s*\\([^)]*\\)$"), "").trim().ifEmpty { rawName }
+                    val cleanName = rawName.replace(CITY_PARENS_REGEX, "").trim().ifEmpty { rawName }
                     val coords = feature.optJSONObject("geometry")?.optJSONArray("coordinates")
                     val lon = coords?.optDouble(0, Double.NaN) ?: Double.NaN
                     val lat = coords?.optDouble(1, Double.NaN) ?: Double.NaN
@@ -719,10 +723,22 @@ object EnvironmentCanadaWeatherParser {
             val hourlyPrecip = hourlyObj?.optJSONArray("precipitation_probability")
             val hourlyWind = hourlyObj?.optJSONArray("wind_speed_10m")
 
+            val currentIsoHourPrefix = current.optString("time").trim().take(13)
             val hourlyItems = buildList {
                 if (hourlyTimes != null && hourlyTemps != null) {
-                    val limit = minOf(hourlyTimes.length(), hourlyTemps.length(), 24)
-                    for (i in 0 until limit) {
+                    val total = minOf(hourlyTimes.length(), hourlyTemps.length())
+                    var startIndex = 0
+                    if (currentIsoHourPrefix.length == 13) {
+                        for (i in 0 until total) {
+                            val ts = hourlyTimes.optString(i).trim()
+                            if (ts.length >= 13 && ts.substring(0, 13) >= currentIsoHourPrefix) {
+                                startIndex = i
+                                break
+                            }
+                        }
+                    }
+                    val endExclusive = minOf(total, startIndex + 24)
+                    for (i in startIndex until endExclusive) {
                         val ts = hourlyTimes.optString(i).trim()
                         val hTemp = hourlyTemps.optDouble(i, Double.NaN)
                         if (ts.isEmpty() || !hTemp.isFinite()) continue
@@ -836,7 +852,7 @@ object EnvironmentCanadaWeatherParser {
         if (index == 1) return "Tomorrow"
         return runCatching {
             val date = LocalDate.parse(isoDate)
-            date.format(DateTimeFormatter.ofPattern("EEEE", Locale.getDefault()))
+            date.format(ClockFormatterCache.formatter("EEEE", Locale.getDefault()))
         }.getOrDefault(isoDate)
     }
 
@@ -965,7 +981,7 @@ object EnvironmentCanadaWeatherParser {
     ): String {
         val instant = parseIsoToZoned(iso, zoneId) ?: return iso.takeLast(5)
         val pattern = if (use24Hour) "HH:mm" else "h a"
-        return instant.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
+        return instant.format(ClockFormatterCache.formatter(pattern, Locale.getDefault()))
     }
 
     fun formatIsoClockTime(
@@ -976,7 +992,7 @@ object EnvironmentCanadaWeatherParser {
         if (iso.isNullOrBlank()) return null
         val zoned = parseIsoToZoned(iso, zoneId) ?: return null
         val pattern = if (use24Hour) "HH:mm" else "h:mm a"
-        return zoned.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
+        return zoned.format(ClockFormatterCache.formatter(pattern, Locale.getDefault()))
     }
 
     fun formatRelativeUpdateAge(fetchedAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
@@ -989,8 +1005,9 @@ object EnvironmentCanadaWeatherParser {
         }
     }
 
-    private fun parseIsoToZoned(iso: String, zoneId: ZoneId) =
-        runCatching { Instant.parse(iso).atZone(zoneId) }.getOrNull()
+    private fun parseIsoToZoned(iso: String, zoneId: ZoneId): ZonedDateTime? =
+        runCatching { OffsetDateTime.parse(iso).atZoneSameInstant(zoneId) }.getOrNull()
+            ?: runCatching { Instant.parse(iso).atZone(zoneId) }.getOrNull()
             ?: runCatching { LocalDateTime.parse(iso).atZone(zoneId) }.getOrNull()
 }
 
@@ -1009,11 +1026,15 @@ object WeatherRepository {
     private const val KEY_FETCHED_AT = "fetched_at"
     private const val KEY_ALERT_COUNT = "alert_count"
     private const val KEY_STATION_ID = "station_id"
+    private const val KEY_GPS_STATION_ID = "gps_station_id"
     private const val KEY_STATION_LAT = "station_lat"
     private const val KEY_STATION_LON = "station_lon"
     private const val KEY_LAST_GPS_LAT = "last_gps_lat"
     private const val KEY_LAST_GPS_LON = "last_gps_lon"
     private const val KEY_LOCATION_PROMPTED = "location_permission_prompted_v1"
+
+    private val SAFE_KEY_REGEX = Regex("[^a-zA-Z0-9_-]")
+    private const val DIRECT_STATION_MAX_DIST_SQ = 1.0
 
     internal const val STALE_MS = 5L * 60L * 1000L
     internal const val FAILURE_RETRY_COOLDOWN_MS = 30L * 1000L
@@ -1107,6 +1128,8 @@ object WeatherRepository {
                 putInt(KEY_ALERT_COUNT, snapshot.activeAlertCount)
                 if (!snapshot.stationId.isNullOrBlank()) {
                     putString(KEY_STATION_ID, snapshot.stationId)
+                } else {
+                    remove(KEY_STATION_ID)
                 }
             }
         }
@@ -1121,7 +1144,7 @@ object WeatherRepository {
         runCatching {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit {
-                putString(KEY_STATION_ID, stationId)
+                putString(KEY_GPS_STATION_ID, stationId)
                 putString(KEY_STATION_LAT, lat.toString())
                 putString(KEY_STATION_LON, lon.toString())
             }
@@ -1131,7 +1154,7 @@ object WeatherRepository {
     private fun loadCachedStationIdForCoords(context: Context, lat: Double, lon: Double): String? {
         return runCatching {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val id = prefs.getString(KEY_STATION_ID, null)?.takeIf { it.isNotBlank() } ?: return null
+            val id = prefs.getString(KEY_GPS_STATION_ID, null)?.takeIf { it.isNotBlank() } ?: return null
             val savedLat = prefs.getString(KEY_STATION_LAT, null)?.toDoubleOrNull() ?: return null
             val savedLon = prefs.getString(KEY_STATION_LON, null)?.toDoubleOrNull() ?: return null
             if (abs(savedLat - lat) <= STATION_REUSE_THRESHOLD_DEG &&
@@ -1151,17 +1174,21 @@ object WeatherRepository {
     ) {
         runCatching {
             val file = detailCacheFile(context, locationKey)
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(serializeDetailReport(report), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(serializeDetailReport(report), Charsets.UTF_8)
-                tmp.delete()
+            val json = serializeDetailReport(report)
+            val tmp = File.createTempFile("weather_", ".tmp", file.parentFile)
+            try {
+                tmp.writeText(json, Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(json, Charsets.UTF_8)
+                }
+            } finally {
+                if (tmp.exists()) tmp.delete()
             }
         }
     }
 
     private fun detailCacheFile(context: Context, cacheKey: String): File {
-        val safeKey = cacheKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(48)
+        val safeKey = cacheKey.replace(SAFE_KEY_REGEX, "_").take(48)
         return File(context.applicationContext.filesDir, "weather_detail_$safeKey.json")
     }
 
@@ -1170,10 +1197,13 @@ object WeatherRepository {
      * updating both the lightweight home-widget snapshot and the full WeatherDetailReport cache.
      */
     suspend fun fetchLiveWeather(context: Context): WeatherSnapshot? {
-        val savedCities = WeatherLocationsRepository.loadSavedCities(context)
-        val activeLocation = WeatherLocationsRepository.loadActiveLocation(context, savedCities)
+        val appContext = context.applicationContext
+        val activeLocation = withContext(Dispatchers.IO) {
+            val savedCities = WeatherLocationsRepository.loadSavedCities(appContext)
+            WeatherLocationsRepository.loadActiveLocation(appContext, savedCities)
+        }
         val report = fetchWeatherDetail(
-            context = context,
+            context = appContext,
             location = activeLocation,
             includeSecondaryFeeds = false
         ) ?: return null
@@ -1190,11 +1220,10 @@ object WeatherRepository {
         includeSecondaryFeeds: Boolean = true
     ): WeatherDetailReport? {
         val appContext = context.applicationContext
-        if (!hasActiveInternet(appContext)) {
-            return null
-        }
-
         val report = withContext(Dispatchers.IO) {
+            if (!hasActiveInternet(appContext)) {
+                return@withContext null
+            }
             val coords = if (location.isCurrentLocation) {
                 val resolved = resolveCoordinates(appContext)
                 val cachedStation = loadCachedStationIdForCoords(
@@ -1229,8 +1258,9 @@ object WeatherRepository {
             } else {
                 coroutineContext.ensureActive()
                 val resolvedCityName = if (coords.isFromDeviceGps) {
-                    resolveCityNameViaGeocoder(appContext, coords.latitude, coords.longitude)
-                        ?: coords.fallbackCity
+                    withTimeoutOrNull(3000L) {
+                        resolveCityNameViaGeocoder(appContext, coords.latitude, coords.longitude)
+                    } ?: coords.fallbackCity
                 } else {
                     coords.fallbackCity
                 }
@@ -1293,7 +1323,7 @@ object WeatherRepository {
         // Fast path (~390 ms, 38 KB): fetch the known ECCC citypage station directly by ID.
         if (!coords.stationId.isNullOrBlank()) {
             coroutineContext.ensureActive()
-            val safeId = coords.stationId.replace(Regex("[^a-zA-Z0-9_-]"), "")
+            val safeId = coords.stationId.replace(SAFE_KEY_REGEX, "")
             if (safeId.isNotEmpty()) {
                 val directUrl = "https://api.weather.gc.ca/collections/citypageweather-realtime/items/$safeId?f=json"
                 val directBody = httpGet(directUrl)
@@ -1303,7 +1333,18 @@ object WeatherRepository {
                         targetLat = coords.latitude,
                         targetLon = coords.longitude
                     )
-                    if (parsed != null) return parsed
+                    val isNearTarget = parsed != null && (
+                        !coords.isFromDeviceGps ||
+                            !parsed.latitude.isFinite() ||
+                            !parsed.longitude.isFinite() ||
+                            EnvironmentCanadaWeatherParser.coordinateDistanceSquared(
+                                parsed.latitude,
+                                parsed.longitude,
+                                coords.latitude,
+                                coords.longitude
+                            ) <= DIRECT_STATION_MAX_DIST_SQ
+                        )
+                    if (isNearTarget) return parsed
                 }
             }
         }
@@ -1913,8 +1954,8 @@ object WeatherRepository {
                 windGustKmh = if (root.has("windGustKmh")) root.optInt("windGustKmh") else null,
                 windDirection = root.optString("windDirection").takeIf { it.isNotBlank() },
                 humidityPercent = if (root.has("humidityPercent")) root.optInt("humidityPercent") else null,
-                dewpointC = if (root.has("dewpointC")) root.optDouble("dewpointC") else null,
-                pressureKpa = if (root.has("pressureKpa")) root.optDouble("pressureKpa") else null,
+                dewpointC = root.optDouble("dewpointC", Double.NaN).takeIf { it.isFinite() },
+                pressureKpa = root.optDouble("pressureKpa", Double.NaN).takeIf { it.isFinite() },
                 pressureTendency = root.optString("pressureTendency").takeIf { it.isNotBlank() },
                 sunriseIso = root.optString("sunriseIso").takeIf { it.isNotBlank() },
                 sunsetIso = root.optString("sunsetIso").takeIf { it.isNotBlank() },

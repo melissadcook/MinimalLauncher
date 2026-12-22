@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -49,15 +50,18 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -81,6 +85,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -101,6 +109,7 @@ fun MinimalWeatherScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val triggerHaptic: (Int) -> Unit = remember(view, hapticFeedback) {
         { constant ->
@@ -110,10 +119,9 @@ fun MinimalWeatherScreen(
         }
     }
 
-    var savedCities by remember { mutableStateOf(WeatherLocationsRepository.loadSavedCities(context)) }
-    var activeLocation by remember {
-        mutableStateOf(WeatherLocationsRepository.loadActiveLocation(context, savedCities))
-    }
+    var savedCities by remember { mutableStateOf<List<WeatherLocation>>(emptyList()) }
+    var activeLocation by remember { mutableStateOf<WeatherLocation>(WeatherLocation.CURRENT_LOCATION) }
+    var locationsLoaded by remember { mutableStateOf(false) }
     var hasLocationPermission by remember {
         mutableStateOf(WeatherRepository.hasLocationPermission(context))
     }
@@ -122,15 +130,48 @@ fun MinimalWeatherScreen(
     var forceNextRefresh by remember { mutableStateOf(false) }
 
     var detailState by remember {
-        val cached = WeatherRepository.loadCachedDetail(context, activeLocation)
-        mutableStateOf<WeatherDetailUiState>(
-            if (cached != null) WeatherDetailUiState.Ready(cached) else WeatherDetailUiState.Loading
-        )
+        mutableStateOf<WeatherDetailUiState>(WeatherDetailUiState.Loading)
     }
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var onlineSearchResults by remember { mutableStateOf<List<WeatherLocation>>(emptyList()) }
     var isSearchingOnline by remember { mutableStateOf(false) }
+
+    // Load persisted saved cities and active location off the main thread.
+    LaunchedEffect(Unit) {
+        val (loadedSaved, loadedActive) = withContext(Dispatchers.IO) {
+            val cities = WeatherLocationsRepository.loadSavedCities(context)
+            cities to WeatherLocationsRepository.loadActiveLocation(context, cities)
+        }
+        savedCities = loadedSaved
+        activeLocation = loadedActive
+        locationsLoaded = true
+    }
+
+    // Re-check location permission when returning from Android Settings.
+    DisposableEffect(context, lifecycleOwner) {
+        var hasCompletedInitialResume = false
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (hasCompletedInitialResume) {
+                    val nowHasLocation = WeatherRepository.hasLocationPermission(context)
+                    if (nowHasLocation && !hasLocationPermission) {
+                        hasLocationPermission = true
+                        if (activeLocation.isCurrentLocation) {
+                            forceNextRefresh = true
+                            refreshNonce += 1
+                        }
+                    } else {
+                        hasLocationPermission = nowHasLocation
+                    }
+                } else {
+                    hasCompletedInitialResume = true
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -165,7 +206,8 @@ fun MinimalWeatherScreen(
     }
 
     // Load cached data immediately on location switch, then fetch fresh ECCC data if stale or forced.
-    LaunchedEffect(activeLocation.cacheKey, refreshNonce) {
+    LaunchedEffect(locationsLoaded, activeLocation.cacheKey, refreshNonce) {
+        if (!locationsLoaded) return@LaunchedEffect
         val location = activeLocation
         val force = forceNextRefresh
         forceNextRefresh = false
@@ -230,8 +272,11 @@ fun MinimalWeatherScreen(
         }
         delay(320L)
         isSearchingOnline = true
-        onlineSearchResults = WeatherRepository.searchCanadianCitiesOnline(trimmed)
-        isSearchingOnline = false
+        try {
+            onlineSearchResults = WeatherRepository.searchCanadianCitiesOnline(trimmed)
+        } finally {
+            isSearchingOnline = false
+        }
     }
 
     BackHandler(enabled = true) {
@@ -283,9 +328,13 @@ fun MinimalWeatherScreen(
             onToggleTempUnit()
         },
         onRefresh = {
-            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-            forceNextRefresh = true
-            refreshNonce += 1
+            val alreadyRefreshing = detailState is WeatherDetailUiState.Loading ||
+                (detailState as? WeatherDetailUiState.Ready)?.isRefreshing == true
+            if (!alreadyRefreshing) {
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                forceNextRefresh = true
+                refreshNonce += 1
+            }
         },
         onOpenLocationPicker = {
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -498,6 +547,7 @@ fun MinimalWeatherContent(
                         showEnableGpsBanner = activeLocation.isCurrentLocation && !hasLocationPermission,
                         tempUnit = tempUnit,
                         use24Hour = use24Hour,
+                        hapticFeedback = hapticFeedback,
                         reducedMotion = reducedMotion,
                         formatTemp = formatTemp,
                         onRequestLocationPermission = onRequestLocationPermission,
@@ -664,6 +714,7 @@ private fun WeatherReportBody(
     showEnableGpsBanner: Boolean,
     tempUnit: TempUnit,
     use24Hour: Boolean,
+    hapticFeedback: Boolean,
     reducedMotion: Boolean,
     formatTemp: (Int) -> String,
     onRequestLocationPermission: () -> Unit,
@@ -675,6 +726,14 @@ private fun WeatherReportBody(
     outlineColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val view = LocalView.current
+    val triggerTapHaptic: () -> Unit = remember(view, hapticFeedback) {
+        {
+            if (hapticFeedback) {
+                runCatching { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+            }
+        }
+    }
     var expandedAlertIndices by remember(report.stationId, report.snapshot.fetchedAtMillis) {
         mutableStateOf(emptySet<Int>())
     }
@@ -733,6 +792,7 @@ private fun WeatherReportBody(
                             bgColor = bgColor,
                             mutedColor = mutedColor,
                             onToggle = {
+                                triggerTapHaptic()
                                 expandedAlertIndices = if (isExpanded) {
                                     expandedAlertIndices - index
                                 } else {
@@ -811,6 +871,7 @@ private fun WeatherReportBody(
                     mutedColor = mutedColor,
                     outlineColor = outlineColor,
                     onToggle = {
+                        triggerTapHaptic()
                         expandedPeriodIndices = if (isExpanded) {
                             expandedPeriodIndices - idx
                         } else {
@@ -870,15 +931,20 @@ private fun WeatherReportBody(
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(id = R.string.weather_switch_city),
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                        color = fgColor,
+                    Box(
                         modifier = Modifier
+                            .heightIn(min = 44.dp)
                             .border(1.dp, outlineColor, RoundedCornerShape(0.dp))
                             .clickable(role = Role.Button, onClick = onOpenLocationPicker)
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.weather_switch_city),
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                            color = fgColor
+                        )
+                    }
                 }
 
                 Box(
@@ -1043,8 +1109,22 @@ private fun WeatherHeroSection(
         )
     }
 
-    val updatedText = remember(report.snapshot.fetchedAtMillis, isOfflineFallback) {
-        val rel = EnvironmentCanadaWeatherParser.formatRelativeUpdateAge(report.snapshot.fetchedAtMillis)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                nowMillis = System.currentTimeMillis()
+                delay(60_000L)
+            }
+        }
+    }
+
+    val updatedText = remember(report.snapshot.fetchedAtMillis, isOfflineFallback, nowMillis) {
+        val rel = EnvironmentCanadaWeatherParser.formatRelativeUpdateAge(
+            report.snapshot.fetchedAtMillis,
+            nowMillis
+        )
         if (isOfflineFallback) "Offline · $rel" else "Updated $rel"
     }
 
@@ -1137,6 +1217,7 @@ private fun WeatherHeroSection(
                 report.aqhi?.let { aqhi ->
                     Box(
                         modifier = Modifier
+                            .widthIn(max = 152.dp)
                             .border(1.dp, fgColor, RoundedCornerShape(0.dp))
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
@@ -1146,7 +1227,8 @@ private fun WeatherHeroSection(
                                 fontFeatureSettings = "tnum"
                             ),
                             color = fgColor,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1220,7 +1302,7 @@ private fun WeatherHourlyTile(
 
     Column(
         modifier = Modifier
-            .width(72.dp)
+            .widthIn(min = 78.dp)
             .border(
                 width = if (isFirst) 1.5.dp else 1.dp,
                 color = if (isFirst) fgColor else outlineColor,
@@ -1617,7 +1699,7 @@ private fun WeatherLocationPickerView(
                 val clearDesc = stringResource(id = R.string.contacts_clear_search)
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(44.dp)
                         .clickable(role = Role.Button) { onSearchQueryChange("") }
                         .semantics { contentDescription = clearDesc },
                     contentAlignment = Alignment.Center
@@ -1676,9 +1758,11 @@ private fun WeatherLocationPickerView(
                             Spacer(modifier = Modifier.width(8.dp))
                             Box(
                                 modifier = Modifier
+                                    .heightIn(min = 44.dp)
                                     .border(1.dp, fgColor, RoundedCornerShape(0.dp))
                                     .clickable(role = Role.Button, onClick = onRequestLocationPermission)
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = stringResource(id = R.string.weather_allow_gps),
@@ -1750,7 +1834,7 @@ private fun WeatherLocationPickerView(
                                 val removeDesc = stringResource(id = R.string.weather_remove_city, city.name)
                                 Box(
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(44.dp)
                                         .border(1.dp, outlineColor, RoundedCornerShape(0.dp))
                                         .clickable(role = Role.Button) { onRemoveSavedCity(city) }
                                         .semantics { contentDescription = removeDesc },
@@ -1986,101 +2070,120 @@ private fun WeatherUnavailableView(
 
 @Composable
 private fun WeatherBackArrowIcon(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val stroke = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Square, join = StrokeJoin.Miter)
-        val midY = size.height * 0.5f
-        val leftX = size.width * 0.2f
-        val rightX = size.width * 0.82f
-        drawLine(color, Offset(leftX, midY), Offset(rightX, midY), strokeWidth = stroke.width, cap = StrokeCap.Square)
-        val head = Path().apply {
-            moveTo(size.width * 0.45f, size.height * 0.24f)
-            lineTo(leftX, midY)
-            lineTo(size.width * 0.45f, size.height * 0.76f)
+    Box(
+        modifier = modifier.drawWithCache {
+            val strokeWidth = 1.75.dp.toPx()
+            val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Square, join = StrokeJoin.Miter)
+            val midY = size.height * 0.5f
+            val leftX = size.width * 0.2f
+            val rightX = size.width * 0.82f
+            val head = Path().apply {
+                moveTo(size.width * 0.45f, size.height * 0.24f)
+                lineTo(leftX, midY)
+                lineTo(size.width * 0.45f, size.height * 0.76f)
+            }
+            onDrawBehind {
+                drawLine(color, Offset(leftX, midY), Offset(rightX, midY), strokeWidth = strokeWidth, cap = StrokeCap.Square)
+                drawPath(head, color, style = stroke)
+            }
         }
-        drawPath(head, color, style = stroke)
-    }
+    )
 }
 
 @Composable
 private fun WeatherRefreshIcon(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val strokeWidth = 1.75.dp.toPx()
-        val inset = strokeWidth
-        val arcSize = androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height - inset * 2)
-        drawArc(
-            color = color,
-            startAngle = -55f,
-            sweepAngle = 295f,
-            useCenter = false,
-            topLeft = Offset(inset, inset),
-            size = arcSize,
-            style = Stroke(width = strokeWidth, cap = StrokeCap.Square)
-        )
-        val tipX = size.width * 0.82f
-        val tipY = size.height * 0.24f
-        val arrow = Path().apply {
-            moveTo(tipX - size.width * 0.22f, tipY)
-            lineTo(tipX, tipY)
-            lineTo(tipX, tipY + size.height * 0.22f)
+    Box(
+        modifier = modifier.drawWithCache {
+            val strokeWidth = 1.75.dp.toPx()
+            val inset = strokeWidth
+            val arcSize = androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height - inset * 2)
+            val arcStroke = Stroke(width = strokeWidth, cap = StrokeCap.Square)
+            val arrowStroke = Stroke(width = strokeWidth, cap = StrokeCap.Square, join = StrokeJoin.Miter)
+            val tipX = size.width * 0.82f
+            val tipY = size.height * 0.24f
+            val arrow = Path().apply {
+                moveTo(tipX - size.width * 0.22f, tipY)
+                lineTo(tipX, tipY)
+                lineTo(tipX, tipY + size.height * 0.22f)
+            }
+            onDrawBehind {
+                drawArc(
+                    color = color,
+                    startAngle = -55f,
+                    sweepAngle = 295f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = arcStroke
+                )
+                drawPath(arrow, color, style = arrowStroke)
+            }
         }
-        drawPath(arrow, color, style = Stroke(width = strokeWidth, cap = StrokeCap.Square, join = StrokeJoin.Miter))
-    }
+    )
 }
 
 @Composable
 private fun WeatherChevronIcon(expanded: Boolean, color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Square, join = StrokeJoin.Miter)
-        val topY = if (expanded) size.height * 0.68f else size.height * 0.32f
-        val botY = if (expanded) size.height * 0.32f else size.height * 0.68f
-        val path = Path().apply {
-            moveTo(size.width * 0.16f, topY)
-            lineTo(size.width * 0.5f, botY)
-            lineTo(size.width * 0.84f, topY)
+    Box(
+        modifier = modifier.drawWithCache {
+            val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Square, join = StrokeJoin.Miter)
+            val topY = if (expanded) size.height * 0.68f else size.height * 0.32f
+            val botY = if (expanded) size.height * 0.32f else size.height * 0.68f
+            val path = Path().apply {
+                moveTo(size.width * 0.16f, topY)
+                lineTo(size.width * 0.5f, botY)
+                lineTo(size.width * 0.84f, topY)
+            }
+            onDrawBehind {
+                drawPath(path, color, style = stroke)
+            }
         }
-        drawPath(path, color, style = stroke)
-    }
+    )
 }
 
 @Composable
 private fun WeatherAlertTriangleIcon(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Square, join = StrokeJoin.Miter)
-        val tri = Path().apply {
-            moveTo(size.width * 0.5f, size.height * 0.12f)
-            lineTo(size.width * 0.9f, size.height * 0.86f)
-            lineTo(size.width * 0.1f, size.height * 0.86f)
-            close()
+    Box(
+        modifier = modifier.drawWithCache {
+            val strokeWidth = 1.6.dp.toPx()
+            val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Square, join = StrokeJoin.Miter)
+            val tri = Path().apply {
+                moveTo(size.width * 0.5f, size.height * 0.12f)
+                lineTo(size.width * 0.9f, size.height * 0.86f)
+                lineTo(size.width * 0.1f, size.height * 0.86f)
+                close()
+            }
+            val dotTopLeft = Offset(size.width * 0.5f - strokeWidth * 0.6f, size.height * 0.70f)
+            val dotSize = androidx.compose.ui.geometry.Size(strokeWidth * 1.2f, strokeWidth * 1.2f)
+            onDrawBehind {
+                drawPath(tri, color, style = stroke)
+                drawLine(
+                    color = color,
+                    start = Offset(size.width * 0.5f, size.height * 0.38f),
+                    end = Offset(size.width * 0.5f, size.height * 0.62f),
+                    strokeWidth = strokeWidth,
+                    cap = StrokeCap.Square
+                )
+                drawRect(color = color, topLeft = dotTopLeft, size = dotSize)
+            }
         }
-        drawPath(tri, color, style = stroke)
-        drawLine(
-            color = color,
-            start = Offset(size.width * 0.5f, size.height * 0.38f),
-            end = Offset(size.width * 0.5f, size.height * 0.62f),
-            strokeWidth = stroke.width,
-            cap = StrokeCap.Square
-        )
-        drawRect(
-            color = color,
-            topLeft = Offset(size.width * 0.5f - stroke.width * 0.6f, size.height * 0.70f),
-            size = androidx.compose.ui.geometry.Size(stroke.width * 1.2f, stroke.width * 1.2f)
-        )
-    }
+    )
 }
 
 @Composable
 private fun WeatherSearchIcon(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val strokeWidth = 1.6.dp.toPx()
-        val radius = size.minDimension * 0.32f
-        val center = Offset(size.width * 0.42f, size.height * 0.42f)
-        drawCircle(color = color, radius = radius, center = center, style = Stroke(width = strokeWidth))
-        drawLine(
-            color = color,
-            start = Offset(center.x + radius * 0.72f, center.y + radius * 0.72f),
-            end = Offset(size.width * 0.88f, size.height * 0.88f),
-            strokeWidth = strokeWidth,
-            cap = StrokeCap.Square
-        )
-    }
+    Box(
+        modifier = modifier.drawWithCache {
+            val strokeWidth = 1.6.dp.toPx()
+            val stroke = Stroke(width = strokeWidth)
+            val radius = size.minDimension * 0.32f
+            val center = Offset(size.width * 0.42f, size.height * 0.42f)
+            val handleStart = Offset(center.x + radius * 0.72f, center.y + radius * 0.72f)
+            val handleEnd = Offset(size.width * 0.88f, size.height * 0.88f)
+            onDrawBehind {
+                drawCircle(color = color, radius = radius, center = center, style = stroke)
+                drawLine(color = color, start = handleStart, end = handleEnd, strokeWidth = strokeWidth, cap = StrokeCap.Square)
+            }
+        }
+    )
 }

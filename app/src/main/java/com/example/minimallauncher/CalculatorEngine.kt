@@ -117,6 +117,14 @@ object CalculatorEngine {
         val last = state.tokens.lastOrNull()
         if (last is CalcToken.Number) {
             val raw = last.raw
+            if ('e' in raw || 'E' in raw) {
+                return state.copy(
+                    tokens = state.tokens.dropLast(1) + CalcToken.Number(digit.toString()),
+                    completedExpression = "",
+                    lastRepeatedOp = null,
+                    lastRepeatedOperand = null
+                )
+            }
             val currentDigits = raw.count { it.isDigit() }
             if (currentDigits >= MAX_INPUT_DIGITS && raw != "0" && raw != "-0") {
                 return state
@@ -153,6 +161,14 @@ object CalculatorEngine {
 
         val last = state.tokens.lastOrNull()
         if (last is CalcToken.Number) {
+            if ('e' in last.raw || 'E' in last.raw) {
+                return state.copy(
+                    tokens = state.tokens.dropLast(1) + CalcToken.Number("0."),
+                    completedExpression = "",
+                    lastRepeatedOp = null,
+                    lastRepeatedOperand = null
+                )
+            }
             if ('.' in last.raw) return state
             return state.copy(
                 tokens = state.tokens.dropLast(1) + CalcToken.Number("${last.raw}."),
@@ -216,7 +232,9 @@ object CalculatorEngine {
             return state.copy(
                 tokens = state.tokens.dropLast(1) + CalcToken.Number(toggled),
                 completedExpression = "",
-                justEvaluated = false
+                justEvaluated = false,
+                lastRepeatedOp = null,
+                lastRepeatedOperand = null
             )
         }
 
@@ -224,7 +242,9 @@ object CalculatorEngine {
         return state.copy(
             tokens = state.tokens + CalcToken.Number("-0"),
             completedExpression = "",
-            justEvaluated = false
+            justEvaluated = false,
+            lastRepeatedOp = null,
+            lastRepeatedOperand = null
         )
     }
 
@@ -235,23 +255,27 @@ object CalculatorEngine {
 
         // Smart percentage: for `A + B%` or `A - B%`, B% is relative to the evaluated prefix A.
         // For standalone `B%` or `A × B%` / `A ÷ B%`, B% is simply `B / 100`.
-        val computed: BigDecimal = if (state.tokens.size >= 3) {
-            val precedingOp = (state.tokens[state.tokens.size - 2] as? CalcToken.Operator)?.op
-            if (precedingOp == CalcOperator.ADD || precedingOp == CalcOperator.SUBTRACT) {
-                val prefixTokens = state.tokens.dropLast(2)
-                when (val prefixEval = evaluateTokens(prefixTokens)) {
-                    is EvalResult.Value -> {
-                        prefixEval.value
-                            .multiply(currentValue, MATH_CONTEXT)
-                            .divide(HUNDRED, MATH_CONTEXT)
+        val computed: BigDecimal = try {
+            if (state.tokens.size >= 3) {
+                val precedingOp = (state.tokens[state.tokens.size - 2] as? CalcToken.Operator)?.op
+                if (precedingOp == CalcOperator.ADD || precedingOp == CalcOperator.SUBTRACT) {
+                    val prefixTokens = state.tokens.dropLast(2)
+                    when (val prefixEval = evaluateTokens(prefixTokens)) {
+                        is EvalResult.Value -> {
+                            prefixEval.value
+                                .multiply(currentValue, MATH_CONTEXT)
+                                .divide(HUNDRED, MATH_CONTEXT)
+                        }
+                        is EvalResult.Error -> return state.copy(error = prefixEval.error)
                     }
-                    is EvalResult.Error -> return state.copy(error = prefixEval.error)
+                } else {
+                    currentValue.divide(HUNDRED, MATH_CONTEXT)
                 }
             } else {
                 currentValue.divide(HUNDRED, MATH_CONTEXT)
             }
-        } else {
-            currentValue.divide(HUNDRED, MATH_CONTEXT)
+        } catch (_: ArithmeticException) {
+            return state.copy(error = CalculatorError.OVERFLOW, justEvaluated = false)
         }
 
         if (isOutOfRange(computed)) {
@@ -262,7 +286,9 @@ object CalculatorEngine {
         return state.copy(
             tokens = state.tokens.dropLast(1) + CalcToken.Number(normalizedRaw),
             completedExpression = "",
-            justEvaluated = false
+            justEvaluated = false,
+            lastRepeatedOp = null,
+            lastRepeatedOperand = null
         )
     }
 
@@ -354,7 +380,9 @@ object CalculatorEngine {
             tokens = updatedTokens,
             completedExpression = "",
             error = null,
-            justEvaluated = false
+            justEvaluated = false,
+            lastRepeatedOp = null,
+            lastRepeatedOperand = null
         )
     }
 
@@ -392,7 +420,9 @@ object CalculatorEngine {
             return state.copy(
                 tokens = listOf(CalcToken.Number(normalizedRaw)),
                 completedExpression = "",
-                justEvaluated = true
+                justEvaluated = true,
+                lastRepeatedOp = null,
+                lastRepeatedOperand = null
             )
         }
 
@@ -571,16 +601,21 @@ object CalculatorEngine {
         }
     }
 
+    private val SCI_UPPER_THRESHOLD = BigDecimal("1E12")
+    private val SCI_LOWER_THRESHOLD = BigDecimal("1E-7")
+    private val DISPLAY_SCI_CONTEXT = MathContext(7, RoundingMode.HALF_UP)
+    private val RAW_SCI_CONTEXT = MathContext(10, RoundingMode.HALF_UP)
+
     internal fun formatBigDecimal(value: BigDecimal): String {
         val cleaned = normalizeZero(value)
         if (cleaned.compareTo(BigDecimal.ZERO) == 0) return "0"
 
         val absVal = cleaned.abs()
-        val useScientific = absVal >= BigDecimal("1E12") ||
-            (absVal < BigDecimal("1E-7") && absVal > BigDecimal.ZERO)
+        val useScientific = absVal >= SCI_UPPER_THRESHOLD ||
+            (absVal < SCI_LOWER_THRESHOLD && absVal > BigDecimal.ZERO)
 
         if (useScientific) {
-            val rounded = cleaned.round(MathContext(7, RoundingMode.HALF_UP)).stripTrailingZeros()
+            val rounded = cleaned.round(DISPLAY_SCI_CONTEXT).stripTrailingZeros()
             return rounded.toString()
                 .replace("-", "−")
                 .replace("E+", "e")
@@ -590,8 +625,15 @@ object CalculatorEngine {
         val rounded = cleaned
             .setScale(DISPLAY_MAX_FRACTION_DIGITS, RoundingMode.HALF_UP)
             .stripTrailingZeros()
-        val plain = normalizeZero(rounded).toPlainString()
-        return formatRawNumber(plain)
+        val normalizedRounded = normalizeZero(rounded)
+        if (normalizedRounded.abs() >= SCI_UPPER_THRESHOLD) {
+            return normalizedRounded.round(DISPLAY_SCI_CONTEXT).stripTrailingZeros()
+                .toString()
+                .replace("-", "−")
+                .replace("E+", "e")
+                .replace("E", "e")
+        }
+        return formatRawNumber(normalizedRounded.toPlainString())
     }
 
     private fun toRawString(value: BigDecimal): String {
@@ -599,11 +641,11 @@ object CalculatorEngine {
         if (cleaned.compareTo(BigDecimal.ZERO) == 0) return "0"
 
         val absVal = cleaned.abs()
-        val useScientific = absVal >= BigDecimal("1E12") ||
-            (absVal < BigDecimal("1E-7") && absVal > BigDecimal.ZERO)
+        val useScientific = absVal >= SCI_UPPER_THRESHOLD ||
+            (absVal < SCI_LOWER_THRESHOLD && absVal > BigDecimal.ZERO)
 
         if (useScientific) {
-            return cleaned.round(MathContext(10, RoundingMode.HALF_UP))
+            return cleaned.round(RAW_SCI_CONTEXT)
                 .stripTrailingZeros()
                 .toString()
                 .replace("E+", "e")
@@ -613,7 +655,15 @@ object CalculatorEngine {
         val rounded = cleaned
             .setScale(DISPLAY_MAX_FRACTION_DIGITS, RoundingMode.HALF_UP)
             .stripTrailingZeros()
-        return normalizeZero(rounded).toPlainString()
+        val normalizedRounded = normalizeZero(rounded)
+        if (normalizedRounded.abs() >= SCI_UPPER_THRESHOLD) {
+            return normalizedRounded.round(RAW_SCI_CONTEXT)
+                .stripTrailingZeros()
+                .toString()
+                .replace("E+", "e")
+                .replace("E", "e")
+        }
+        return normalizedRounded.toPlainString()
     }
 
     private fun groupThousands(digits: String): String {
@@ -717,11 +767,19 @@ object CalculatorEngine {
         val safeTokens = tokens.ifEmpty { listOf(CalcToken.Number("0")) }
 
         val history = ArrayList<CalcHistoryEntry>()
+        val seenHistoryIds = HashSet<Long>()
+        var fallbackId = -1L
         if (idx < data.size) {
             val historyCount = data[idx++].toIntOrNull()?.coerceIn(0, MAX_HISTORY) ?: 0
             repeat(historyCount) {
                 if (idx + 3 >= data.size) return@repeat
-                val id = data[idx++].toLongOrNull() ?: 0L
+                val rawId = data[idx++].toLongOrNull()
+                val id = if (rawId != null && rawId > 0L && seenHistoryIds.add(rawId)) {
+                    rawId
+                } else {
+                    while (!seenHistoryIds.add(fallbackId)) fallbackId -= 1L
+                    fallbackId--
+                }
                 val expression = data[idx++]
                 val result = data[idx++]
                 val rawResult = data[idx++]

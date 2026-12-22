@@ -147,4 +147,46 @@ class CalculatorEngineTest {
         assertEquals(1, restored.history.size)
         assertEquals("15,000", restored.history.first().result)
     }
+
+    @Test
+    fun replacesScientificNotationOnDigitOrDecimalAndClearsStaleRepeatEquals() {
+        val sciState = CalculatorState(
+            tokens = listOf(CalcToken.Number("1e-8")),
+            justEvaluated = false
+        )
+        val afterDigit = CalculatorEngine.inputDigit(sciState, '5')
+        assertEquals("5", afterDigit.expressionDisplay)
+        assertEquals(null, afterDigit.error)
+
+        val afterDecimal = CalculatorEngine.inputDecimal(sciState)
+        assertEquals("0.", afterDecimal.expressionDisplay)
+        assertEquals(null, afterDecimal.error)
+
+        // 10 + 5 = 15, toggleSign -> -15, pressing '=' twice must not reapply + 5
+        var s = CalculatorState()
+        s = CalculatorEngine.inputDigit(s, '1')
+        s = CalculatorEngine.inputDigit(s, '0')
+        s = CalculatorEngine.inputOperator(s, CalcOperator.ADD)
+        s = CalculatorEngine.inputDigit(s, '5')
+        s = CalculatorEngine.evaluate(s)
+        assertEquals("15", s.expressionDisplay)
+
+        s = CalculatorEngine.toggleSign(s)
+        s = CalculatorEngine.evaluate(s)
+        s = CalculatorEngine.evaluate(s)
+        assertEquals("−15", s.expressionDisplay)
+    }
+
+    @Test
+    fun deduplicatesMalformedHistoryIdsOnDeserialize() {
+        val raw = listOf(
+            "", "", "0", "", "", "1", "1", "N", "0",
+            "2",
+            "0", "1 + 1", "2", "2",
+            "0", "2 + 2", "4", "4"
+        )
+        val restored = CalculatorEngine.deserializeState(raw)
+        assertEquals(2, restored.history.size)
+        assertEquals(2, restored.history.map { it.id }.toSet().size)
+    }
 }

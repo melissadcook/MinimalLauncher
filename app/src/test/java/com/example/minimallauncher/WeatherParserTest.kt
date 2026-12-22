@@ -147,5 +147,27 @@ class WeatherParserTest {
         assertEquals("Just now", EnvironmentCanadaWeatherParser.formatRelativeUpdateAge(100_000L, 120_000L))
         assertEquals("5m ago", EnvironmentCanadaWeatherParser.formatRelativeUpdateAge(100_000L, 400_000L))
         assertEquals("2h ago", EnvironmentCanadaWeatherParser.formatRelativeUpdateAge(0L, 2L * 3600_000L))
+        assertEquals(
+            "20:00",
+            EnvironmentCanadaWeatherParser.formatIsoClockTime(
+                "2026-12-22T14:00:00-06:00",
+                use24Hour = true,
+                zoneId = utc
+            )
+        )
+    }
+
+    @Test
+    fun mergeAlertDetailsDoesNotCrossAttachUnrelatedAlerts() {
+        val cityAlerts = listOf(
+            WeatherAlert("WIND WARNING", "warning"),
+            WeatherAlert("FREEZING RAIN WARNING", "warning")
+        )
+        val detailed = listOf(
+            WeatherAlert("WIND WARNING", "warning", detailText = "Gusts to 90 km/h.")
+        )
+        val merged = EnvironmentCanadaWeatherParser.mergeAlertDetails(cityAlerts, detailed)
+        assertEquals("Gusts to 90 km/h.", merged[0].detailText)
+        assertEquals(null, merged[1].detailText)
     }
 }

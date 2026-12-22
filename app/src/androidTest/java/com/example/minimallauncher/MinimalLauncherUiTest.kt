@@ -4,11 +4,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import com.example.minimallauncher.ui.theme.MinimalLauncherTheme
 import org.junit.Assert.assertEquals
@@ -494,7 +498,8 @@ class MinimalLauncherUiTest {
         composeRule.onNodeWithText("Heavy snow and blowing snow today.").assertIsDisplayed()
 
         // Expand forecast period to reveal full ECCC meteorologist summary
-        composeRule.onNodeWithText("Tonight").performScrollTo().performClick()
+        composeRule.onAllNodes(hasScrollAction()).onFirst().performScrollToNode(hasText("Tonight"))
+        composeRule.onNodeWithText("Tonight").performClick()
         composeRule.onNodeWithText("Periods of snow. Amount 2 to 4 cm. Low minus 10.").assertIsDisplayed()
 
         // Toggle °C -> °F
@@ -597,6 +602,7 @@ class MinimalLauncherUiTest {
                     onSelectEvent = { selectedEvent = it },
                     onClearSelectedEvent = { selectedEvent = null },
                     onStartNewEvent = { editorDraft = EventDraft(date = it) },
+                    onDraftChange = { editorDraft = it },
                     onDismissEditor = { editorDraft = null },
                     onSaveEvent = { draft, calId ->
                         savedTitle = draft.title

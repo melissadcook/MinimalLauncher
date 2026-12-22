@@ -225,4 +225,30 @@ class WeatherParserAndroidTest {
         assertEquals("2", restored.aqhi?.displayNumber)
         assertEquals(true, restored.usedDeviceGps)
     }
+
+    @Test
+    fun handlesNullDewpointInCacheAndSlicesOpenMeteoFromCurrentHour() {
+        val corruptCache = """
+            {"tempC":-5,"cond":"Clear","loc":"Regina","type":"CLEAR","fetchedAt":100,"dewpointC":null,"pressureKpa":"bad"}
+        """.trimIndent()
+        val restored = WeatherRepository.deserializeDetailReport(corruptCache)
+        assertNotNull(restored)
+        assertEquals(null, restored!!.dewpointC)
+        assertEquals(null, restored.pressureKpa)
+
+        val openMeteo = """
+            {
+              "current": {"time": "2026-12-22T20:15", "temperature_2m": -6.0, "weather_code": 71},
+              "hourly": {
+                "time": ["2026-12-22T00:00", "2026-12-22T19:00", "2026-12-22T20:00", "2026-12-22T21:00"],
+                "temperature_2m": [-10.0, -7.0, -6.0, -5.0],
+                "weather_code": [0, 3, 71, 71]
+              }
+            }
+        """.trimIndent()
+        val parsed = EnvironmentCanadaWeatherParser.parseOpenMeteoDetailJson(openMeteo, "Regina", 50.45, -104.62, 1L)
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.hourly.size)
+        assertEquals("2026-12-22T20:00", parsed.hourly[0].timestampIso)
+    }
 }

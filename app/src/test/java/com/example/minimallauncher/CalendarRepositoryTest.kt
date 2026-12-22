@@ -150,5 +150,48 @@ class CalendarRepositoryTest {
         assertEquals("Repeats weekly", CalendarRepository.formatRecurrenceSummary("FREQ=WEEKLY;BYDAY=TU"))
         assertEquals(ReminderOption.ONE_HOUR, ReminderOption.fromMinutes(60))
         assertEquals(ReminderOption.NONE, ReminderOption.fromMinutes(null))
+        assertEquals(ReminderOption.THIRTY_MIN, ReminderOption.fromMinutes(-1))
+    }
+
+    @Test
+    fun preservesComplexRruleMultiDayAllDaySpanAndLongRunningEvents() {
+        val regina = ZoneId.of("America/Regina")
+        val complexRrule = "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE"
+        val multiDayStart = LocalDate.of(2026, 12, 24).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val multiDayEnd = LocalDate.of(2026, 12, 27).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val event = CalendarEventItem(
+            instanceId = 1L,
+            eventId = 42L,
+            calendarId = 1L,
+            calendarName = "Family",
+            isFamilyCalendar = true,
+            isCalendarWritable = true,
+            title = "Holiday Trip",
+            description = "",
+            location = "",
+            startMillis = multiDayStart,
+            endMillis = multiDayEnd,
+            allDay = true,
+            rrule = complexRrule
+        )
+        val draft = CalendarRepository.draftFromEvent(event, regina)
+        assertEquals(3, draft.allDaySpanDays)
+        assertEquals(complexRrule, CalendarRepository.resolveEffectiveRrule(draft))
+        assertEquals("FREQ=DAILY", CalendarRepository.resolveEffectiveRrule(draft.copy(recurrence = EventRecurrence.DAILY)))
+        val timing = CalendarRepository.computeEventTiming(draft, regina)
+        assertEquals("P3D", timing.durationIso)
+        assertEquals(multiDayEnd, timing.endMillis)
+
+        // Ongoing event that started 90 days before December 2026 must still appear inside Dec 2026
+        val longStart = LocalDate.of(2026, 9, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val longEnd = LocalDate.of(2026, 12, 10).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val longEvent = event.copy(startMillis = longStart, endMillis = longEnd)
+        val decMap = CalendarRepository.eventsByDateMap(
+            events = listOf(longEvent),
+            zoneId = regina,
+            rangeStart = LocalDate.of(2026, 12, 1),
+            rangeEndInclusive = LocalDate.of(2026, 12, 31)
+        )
+        assertTrue(decMap[LocalDate.of(2026, 12, 5)]?.size == 1)
     }
 }

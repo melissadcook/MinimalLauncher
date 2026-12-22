@@ -21,7 +21,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -41,9 +41,7 @@ data class DeviceCalendar(
         get() = accountType.equals(CalendarRepository.GOOGLE_ACCOUNT_TYPE, ignoreCase = true)
 
     val isFamilyCalendar: Boolean
-        get() = displayName.contains("family", ignoreCase = true) ||
-            accountName.contains("group.calendar.google.com", ignoreCase = true) &&
-            displayName.contains("family", ignoreCase = true)
+        get() = displayName.contains("family", ignoreCase = true)
 
     val badgeLabel: String
         get() = when {
@@ -103,6 +101,7 @@ enum class ReminderOption(val minutes: Int?, val label: String) {
     companion object {
         fun fromMinutes(minutes: Int?): ReminderOption {
             if (minutes == null) return NONE
+            if (minutes == CalendarContract.Reminders.MINUTES_DEFAULT) return THIRTY_MIN
             return entries.firstOrNull { it.minutes == minutes }
                 ?: when {
                     minutes <= 0 -> AT_TIME
@@ -167,7 +166,11 @@ data class EventDraft(
     val location: String = "",
     val description: String = "",
     val recurrence: EventRecurrence = EventRecurrence.NONE,
-    val reminder: ReminderOption = ReminderOption.THIRTY_MIN
+    val reminder: ReminderOption = ReminderOption.THIRTY_MIN,
+    val originalRrule: String? = null,
+    val allDaySpanDays: Int = 1,
+    val originalDate: LocalDate? = null,
+    val calendarDisplayName: String? = null
 )
 
 val EventDraftSaver: Saver<EventDraft?, Any> = listSaver(
@@ -187,7 +190,11 @@ val EventDraftSaver: Saver<EventDraft?, Any> = listSaver(
                 draft.location,
                 draft.description,
                 draft.recurrence.name,
-                draft.reminder.name
+                draft.reminder.name,
+                draft.originalRrule.orEmpty(),
+                draft.allDaySpanDays,
+                draft.originalDate?.toEpochDay() ?: Long.MIN_VALUE,
+                draft.calendarDisplayName.orEmpty()
             )
         }
     },
@@ -198,6 +205,11 @@ val EventDraftSaver: Saver<EventDraft?, Any> = listSaver(
             val editId = (raw[0] as? Long)?.takeIf { it >= 0L }
             val calId = (raw[1] as? Long)?.takeIf { it >= 0L }
             val epochDay = (raw[3] as? Long) ?: LocalDate.now().toEpochDay()
+            val origRrule = (raw.getOrNull(12) as? String)?.takeIf { it.isNotBlank() }
+            val spanDays = ((raw.getOrNull(13) as? Int) ?: 1).coerceAtLeast(1)
+            val origDateEpoch = (raw.getOrNull(14) as? Long)?.takeIf { it != Long.MIN_VALUE }
+            val origDate = origDateEpoch?.let { runCatching { LocalDate.ofEpochDay(it) }.getOrNull() }
+            val calName = (raw.getOrNull(15) as? String)?.takeIf { it.isNotBlank() }
             EventDraft(
                 editingEventId = editId,
                 calendarId = calId,
@@ -212,7 +224,11 @@ val EventDraftSaver: Saver<EventDraft?, Any> = listSaver(
                 recurrence = EventRecurrence.entries.firstOrNull { it.name == raw[10] as? String }
                     ?: EventRecurrence.NONE,
                 reminder = ReminderOption.entries.firstOrNull { it.name == raw[11] as? String }
-                    ?: ReminderOption.THIRTY_MIN
+                    ?: ReminderOption.THIRTY_MIN,
+                originalRrule = origRrule,
+                allDaySpanDays = spanDays,
+                originalDate = origDate,
+                calendarDisplayName = calName
             )
         }
     }
@@ -289,7 +305,7 @@ object CalendarRepository {
             context.contentResolver.query(
                 CalendarContract.Calendars.CONTENT_URI,
                 projection,
-                null,
+                "${CalendarContract.Calendars.VISIBLE} = 1",
                 null,
                 null
             )?.use { cursor ->
@@ -511,28 +527,48 @@ object CalendarRepository {
         val cleanedTitle = draft.title.trim()
         if (cleanedTitle.isEmpty()) return@withContext null
 
-        val (startMillis, endMillis, tzId, durationIso) = computeEventTiming(draft, zoneId)
+        val editingId = draft.editingEventId
+        val effectiveRrule = resolveEffectiveRrule(draft)
+        val timing = computeEventTiming(draft, zoneId)
+        val preservedMasterStartMillis = if (
+            editingId != null &&
+            !draft.originalRrule.isNullOrBlank() &&
+            draft.originalDate != null &&
+            draft.date == draft.originalDate
+        ) {
+            queryMasterEventStartMillis(context, editingId)
+        } else {
+            null
+        }
+        val finalStartMillis = preservedMasterStartMillis ?: timing.startMillis
+        val finalEndMillis = if (preservedMasterStartMillis != null) {
+            preservedMasterStartMillis + (timing.endMillis - timing.startMillis)
+        } else {
+            timing.endMillis
+        }
+
         val values = ContentValues().apply {
-            put(CalendarContract.Events.CALENDAR_ID, calendarId)
+            if (editingId == null) {
+                put(CalendarContract.Events.CALENDAR_ID, calendarId)
+            }
             put(CalendarContract.Events.TITLE, cleanedTitle)
             put(CalendarContract.Events.DESCRIPTION, draft.description.trim())
             put(CalendarContract.Events.EVENT_LOCATION, draft.location.trim())
-            put(CalendarContract.Events.DTSTART, startMillis)
+            put(CalendarContract.Events.DTSTART, finalStartMillis)
             put(CalendarContract.Events.ALL_DAY, if (draft.allDay) 1 else 0)
-            put(CalendarContract.Events.EVENT_TIMEZONE, tzId)
-            if (draft.recurrence.rrule != null) {
-                put(CalendarContract.Events.RRULE, draft.recurrence.rrule)
-                put(CalendarContract.Events.DURATION, durationIso)
+            put(CalendarContract.Events.EVENT_TIMEZONE, timing.timeZoneId)
+            if (effectiveRrule != null) {
+                put(CalendarContract.Events.RRULE, effectiveRrule)
+                put(CalendarContract.Events.DURATION, timing.durationIso)
                 putNull(CalendarContract.Events.DTEND)
             } else {
                 putNull(CalendarContract.Events.RRULE)
                 putNull(CalendarContract.Events.DURATION)
-                put(CalendarContract.Events.DTEND, endMillis)
+                put(CalendarContract.Events.DTEND, finalEndMillis)
             }
         }
 
         val eventId = runCatching {
-            val editingId = draft.editingEventId
             if (editingId != null) {
                 val updateUri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, editingId)
                 val updated = context.contentResolver.update(updateUri, values, null, null)
@@ -611,18 +647,47 @@ object CalendarRepository {
         val durationIso: String
     )
 
+    private fun queryMasterEventStartMillis(context: Context, eventId: Long): Long? {
+        return runCatching {
+            val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
+            context.contentResolver.query(
+                uri,
+                arrayOf(CalendarContract.Events.DTSTART),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(CalendarContract.Events.DTSTART)
+                    if (idx >= 0) cursor.getLong(idx) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    internal fun resolveEffectiveRrule(draft: EventDraft): String? {
+        val original = draft.originalRrule?.takeIf { it.isNotBlank() }
+        if (original != null && EventRecurrence.fromRrule(original) == draft.recurrence) {
+            return original
+        }
+        return draft.recurrence.rrule
+    }
+
     internal fun computeEventTiming(
         draft: EventDraft,
         zoneId: ZoneId = ZoneId.systemDefault()
     ): ComputedEventTiming {
         return if (draft.allDay) {
+            val spanDays = draft.allDaySpanDays.coerceAtLeast(1)
             val startUtc = draft.date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-            val endUtc = draft.date.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-            ComputedEventTiming(startUtc, endUtc, "UTC", "P1D")
+            val endUtc = draft.date.plusDays(spanDays.toLong()).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            ComputedEventTiming(startUtc, endUtc, "UTC", "P${spanDays}D")
         } else {
             val startTime = LocalTime.of(draft.startHour.coerceIn(0, 23), draft.startMinute.coerceIn(0, 59))
             val startZoned = ZonedDateTime.of(draft.date, startTime, zoneId)
-            val durationMins = draft.durationMinutes.coerceAtLeast(15)
+            val durationMins = draft.durationMinutes.coerceIn(15, 1440)
             val endZoned = startZoned.plusMinutes(durationMins.toLong())
             ComputedEventTiming(
                 startMillis = startZoned.toInstant().toEpochMilli(),
@@ -648,12 +713,20 @@ object CalendarRepository {
 
     fun eventsByDateMap(
         events: List<CalendarEventItem>,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        rangeStart: LocalDate? = null,
+        rangeEndInclusive: LocalDate? = null
     ): Map<LocalDate, List<CalendarEventItem>> {
         val map = LinkedHashMap<LocalDate, MutableList<CalendarEventItem>>()
         for (event in events) {
             var cursor = event.startLocalDate(zoneId)
-            val end = event.endLocalDateInclusive(zoneId)
+            if (rangeStart != null && cursor.isBefore(rangeStart)) {
+                cursor = rangeStart
+            }
+            var end = event.endLocalDateInclusive(zoneId)
+            if (rangeEndInclusive != null && end.isAfter(rangeEndInclusive)) {
+                end = rangeEndInclusive
+            }
             var guard = 0
             while (!cursor.isAfter(end) && guard < 62) {
                 map.getOrPut(cursor) { mutableListOf() }.add(event)
@@ -679,7 +752,7 @@ object CalendarRepository {
     ): String {
         if (event.allDay) return "All day"
         val pattern = if (use24Hour) "HH:mm" else "h:mm a"
-        val fmt = DateTimeFormatter.ofPattern(pattern, Locale.getDefault())
+        val fmt = ClockFormatterCache.formatter(pattern, Locale.getDefault())
         val start = Instant.ofEpochMilli(event.startMillis).atZone(zoneId)
         val end = Instant.ofEpochMilli(event.endMillis).atZone(zoneId)
         return if (event.endMillis <= event.startMillis) {
@@ -707,16 +780,23 @@ object CalendarRepository {
     ): EventDraft {
         val startZoned = Instant.ofEpochMilli(event.startMillis)
             .atZone(if (event.allDay) ZoneOffset.UTC else zoneId)
+        val startDate = startZoned.toLocalDate()
+        val endDateInclusive = event.endLocalDateInclusive(zoneId)
+        val spanDays = if (event.allDay) {
+            (ChronoUnit.DAYS.between(startDate, endDateInclusive).toInt() + 1).coerceIn(1, 365)
+        } else {
+            1
+        }
         val duration = if (event.allDay) {
             60
         } else {
-            (((event.endMillis - event.startMillis) / 60_000L).toInt()).coerceIn(15, 720)
+            (((event.endMillis - event.startMillis) / 60_000L).toInt()).coerceIn(15, 1440)
         }
         return EventDraft(
             editingEventId = event.eventId,
             calendarId = event.calendarId,
             title = event.title,
-            date = startZoned.toLocalDate(),
+            date = startDate,
             startHour = if (event.allDay) 9 else startZoned.hour,
             startMinute = if (event.allDay) 0 else startZoned.minute,
             durationMinutes = duration,
@@ -724,7 +804,11 @@ object CalendarRepository {
             location = event.location,
             description = event.description,
             recurrence = EventRecurrence.fromRrule(event.rrule),
-            reminder = ReminderOption.fromMinutes(event.reminderMinutes)
+            reminder = ReminderOption.fromMinutes(event.reminderMinutes),
+            originalRrule = event.rrule,
+            allDaySpanDays = spanDays,
+            originalDate = startDate,
+            calendarDisplayName = event.calendarName
         )
     }
 }

@@ -105,6 +105,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -121,9 +122,11 @@ import com.example.minimallauncher.ui.theme.MinimalLauncherTheme
 import java.time.ZoneId
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val LAUNCH_DEBOUNCE_MS = 320L
 private const val RESUME_ANIMATION_THRESHOLD_MS = 350L
@@ -175,6 +178,7 @@ fun MinimalLauncherScreen(
     var systemReducedMotion by remember {
         mutableStateOf(LauncherSettingsRepository.isSystemReducedMotion(context))
     }
+    var systemIs24Hour by remember { mutableStateOf(DateFormat.is24HourFormat(context)) }
     var isScreenResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
@@ -395,15 +399,20 @@ fun MinimalLauncherScreen(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val uri = result.data?.data ?: return@rememberLauncherForActivityResult
-        val resolved = SpeedDialRepository.resolvePickedPhoneContact(context, uri)
-            ?: return@rememberLauncherForActivityResult
-        val updated = SpeedDialRepository.addContact(
-            existing = speedDialContacts,
-            name = resolved.first,
-            phoneNumber = resolved.second
-        )
-        speedDialContacts = updated
-        SpeedDialRepository.save(context, updated)
+        coroutineScope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                SpeedDialRepository.resolvePickedPhoneContact(context, uri)
+            } ?: return@launch
+            val updated = SpeedDialRepository.addContact(
+                existing = speedDialContacts,
+                name = resolved.first,
+                phoneNumber = resolved.second
+            )
+            speedDialContacts = updated
+            withContext(Dispatchers.IO) {
+                SpeedDialRepository.save(context, updated)
+            }
+        }
     }
 
     var lastLocationPermissionGranted by remember {
@@ -579,6 +588,7 @@ fun MinimalLauncherScreen(
                         val awayDuration = if (pausedAtElapsedMs > 0L) now - pausedAtElapsedMs else 0L
                         isDefaultHome = DefaultHomeManager.isDefaultHome(context)
                         systemReducedMotion = LauncherSettingsRepository.isSystemReducedMotion(context)
+                        systemIs24Hour = DateFormat.is24HourFormat(context)
 
                         if (wasStopped) {
                             wasStopped = false
@@ -670,6 +680,7 @@ fun MinimalLauncherScreen(
             if (connectivityManager != null) {
                 val request = NetworkRequest.Builder()
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     .build()
                 connectivityManager.registerNetworkCallback(request, networkCallback)
                 true
@@ -769,24 +780,27 @@ fun MinimalLauncherScreen(
             }
 
             val fresh = WeatherRepository.fetchLiveWeather(context)
-            if (fresh != null) {
-                lastFetchFailed = false
-                lastFailedAtElapsedMs = 0L
-                weatherState = WeatherUiState.Ready(fresh, isRefreshing = false)
-            } else {
-                lastFetchFailed = true
-                lastFailedAtElapsedMs = SystemClock.elapsedRealtime()
-                weatherState = if (currentCached != null) {
-                    WeatherUiState.Ready(currentCached, isRefreshing = false)
+            if (!showWeather) {
+                if (fresh != null) {
+                    lastFetchFailed = false
+                    lastFailedAtElapsedMs = 0L
+                    weatherState = WeatherUiState.Ready(fresh, isRefreshing = false)
                 } else {
-                    WeatherUiState.Unavailable
+                    lastFetchFailed = true
+                    lastFailedAtElapsedMs = SystemClock.elapsedRealtime()
+                    weatherState = if (currentCached != null) {
+                        WeatherUiState.Ready(currentCached, isRefreshing = false)
+                    } else {
+                        WeatherUiState.Unavailable
+                    }
                 }
             }
         }
     }
 
     val effectiveEntranceTrigger = if (effectiveReducedMotion) 0 else entranceTrigger
-    val isHomeActive = isScreenResumed && !showCalculator && !showContacts && !showWeather && !showCalendar
+    val hasActiveOverlay = showCalculator || showContacts || showWeather || showCalendar
+    val isHomeActive = isScreenResumed && !hasActiveOverlay
 
     Box(modifier = modifier.fillMaxSize()) {
         MinimalLauncherContent(
@@ -848,13 +862,16 @@ fun MinimalLauncherScreen(
             onManageContacts = onManageContacts,
             onAppClick = {},
             onAppClickWithBounds = launchAppAction,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (hasActiveOverlay) Modifier.clearAndSetSemantics {} else Modifier)
         )
 
         if (showCalculator) {
             MinimalCalculatorScreen(
                 state = calculatorState,
                 onStateChange = { calculatorState = it },
+                onTransformState = { transform -> calculatorState = transform(calculatorState) },
                 hapticFeedback = settings.hapticFeedback,
                 reducedMotion = effectiveReducedMotion,
                 onClose = { showCalculator = false },
@@ -892,7 +909,7 @@ fun MinimalLauncherScreen(
         }
 
         if (showWeather) {
-            val use24HourWeather = settings.resolve24HourFormat(DateFormat.is24HourFormat(context))
+            val use24HourWeather = settings.resolve24HourFormat(systemIs24Hour)
             MinimalWeatherScreen(
                 tempUnit = settings.tempUnit,
                 use24Hour = use24HourWeather,
@@ -929,7 +946,7 @@ fun MinimalLauncherScreen(
         }
 
         if (showCalendar) {
-            val use24HourCalendar = settings.resolve24HourFormat(DateFormat.is24HourFormat(context))
+            val use24HourCalendar = settings.resolve24HourFormat(systemIs24Hour)
             MinimalCalendarScreen(
                 use24Hour = use24HourCalendar,
                 hapticFeedback = settings.hapticFeedback,
@@ -1026,6 +1043,9 @@ fun MinimalLauncherScreen(
                 triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
                 shortcutSheetAppName = null
                 showCalculator = false
+                showWeather = false
+                showCalendar = false
+                calendarStartInNew = false
                 contactsStartInNew = true
                 showContacts = true
             },
@@ -1546,9 +1566,9 @@ fun MinimalLauncherContent(
                 if (!isDefaultHome) {
                     Box(
                         modifier = Modifier
-                            .heightIn(min = 36.dp)
+                            .heightIn(min = 44.dp)
                             .clickable(role = Role.Button, onClick = onRequestDefaultHome)
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 8.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Text(
@@ -1568,8 +1588,15 @@ fun MinimalLauncherContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Top
                 ) {
+                    val clockModifier = if (weatherState != null) {
+                        Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxHeight()
+                    } else {
+                        Modifier.fillMaxHeight()
+                    }
                     if (clockSlot != null) {
-                        clockSlot(Modifier.fillMaxHeight()) { homeReturnProgress.value }
+                        clockSlot(clockModifier) { homeReturnProgress.value }
                     } else {
                         ClockHeader(
                             timeText = timeText,
@@ -1580,14 +1607,14 @@ fun MinimalLauncherContent(
                             animateColon = animateClockColon,
                             reducedMotion = reducedMotion,
                             entranceProgressProvider = { homeReturnProgress.value },
-                            modifier = Modifier.fillMaxHeight(),
+                            modifier = clockModifier,
                             onClick = onClockClick,
                             onLongClick = onOpenCustomize
                         )
                     }
 
                     if (weatherState != null) {
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         WeatherHeaderWidget(
                             weatherState = weatherState,
                             reducedMotion = reducedMotion,
@@ -1596,9 +1623,7 @@ fun MinimalLauncherContent(
                             formatTemperature = formatTemperature,
                             onClick = onWeatherWidgetClick,
                             onLongClick = onWeatherWidgetLongClick,
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .fillMaxHeight()
+                            modifier = Modifier.fillMaxHeight()
                         )
                     }
                 }
@@ -1924,7 +1949,7 @@ private fun FlashlightToggleButton(
 
     Box(
         modifier = modifier
-            .size(36.dp)
+            .size(44.dp)
             .graphicsLayer {
                 val s = pressScaleState.value
                 scaleX = s
@@ -1949,7 +1974,7 @@ private fun FlashlightToggleButton(
                 role = Role.Button,
                 onClick = onClick
             )
-            .padding(7.dp),
+            .padding(10.dp),
         contentAlignment = Alignment.Center
     ) {
         TintedIconImage(
@@ -1989,7 +2014,7 @@ private fun CustomizeGearButton(
 
     Box(
         modifier = modifier
-            .size(36.dp)
+            .size(44.dp)
             .graphicsLayer {
                 val s = 1f - 0.08f * pressState.value
                 scaleX = s
@@ -2013,7 +2038,7 @@ private fun CustomizeGearButton(
                 role = Role.Button,
                 onClick = onClick
             )
-            .padding(8.dp),
+            .padding(11.dp),
         contentAlignment = Alignment.Center
     ) {
         TintedIconImage(

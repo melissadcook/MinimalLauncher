@@ -49,8 +49,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,12 +99,29 @@ fun MinimalCalculatorScreen(
     hapticFeedback: Boolean,
     reducedMotion: Boolean,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onTransformState: (((CalculatorState) -> CalculatorState) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    var showHistory by remember { mutableStateOf(false) }
+    var showHistory by rememberSaveable { mutableStateOf(false) }
     var copiedNoticeVisible by remember { mutableStateOf(false) }
+    var copiedNoticeNonce by remember { mutableIntStateOf(0) }
+
+    val currentState by rememberUpdatedState(state)
+    val currentOnStateChange by rememberUpdatedState(onStateChange)
+    val currentOnTransformState by rememberUpdatedState(onTransformState)
+
+    val applyTransform: ((CalculatorState) -> CalculatorState) -> Unit = remember {
+        { transform ->
+            val updater = currentOnTransformState
+            if (updater != null) {
+                updater(transform)
+            } else {
+                currentOnStateChange(transform(currentState))
+            }
+        }
+    }
 
     val triggerHaptic: (Int) -> Unit = remember(view, hapticFeedback) {
         { constant ->
@@ -123,7 +143,7 @@ fun MinimalCalculatorScreen(
         }
     }
 
-    LaunchedEffect(copiedNoticeVisible) {
+    LaunchedEffect(copiedNoticeNonce) {
         if (copiedNoticeVisible) {
             delay(1400L)
             copiedNoticeVisible = false
@@ -139,9 +159,9 @@ fun MinimalCalculatorScreen(
         }
     }
 
-    val copyResult: () -> Unit = remember(context, state, triggerHaptic) {
+    val copyResult: () -> Unit = remember(context, triggerHaptic) {
         {
-            val value = state.copyableValue
+            val value = currentState.copyableValue
             if (value.isNotEmpty()) {
                 val copied = runCatching {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -155,8 +175,60 @@ fun MinimalCalculatorScreen(
                 if (copied) {
                     triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
                     copiedNoticeVisible = true
+                    copiedNoticeNonce += 1
                 }
             }
+        }
+    }
+
+    // Stable keypad callbacks so digit presses never recompose all 20 CalculatorKeys
+    // and rapid same-frame / multi-touch taps never drop digits.
+    val onDigitClick: (Char) -> Unit = remember(triggerHaptic) {
+        { digit ->
+            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+            applyTransform { CalculatorEngine.inputDigit(it, digit) }
+        }
+    }
+    val onDecimalClick: () -> Unit = remember(triggerHaptic) {
+        {
+            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+            applyTransform { CalculatorEngine.inputDecimal(it) }
+        }
+    }
+    val onOperatorClick: (CalcOperator) -> Unit = remember(triggerHaptic) {
+        { op ->
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            applyTransform { CalculatorEngine.inputOperator(it, op) }
+        }
+    }
+    val onToggleSignClick: () -> Unit = remember(triggerHaptic) {
+        {
+            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+            applyTransform { CalculatorEngine.toggleSign(it) }
+        }
+    }
+    val onPercentClick: () -> Unit = remember(triggerHaptic) {
+        {
+            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+            applyTransform { CalculatorEngine.applyPercent(it) }
+        }
+    }
+    val onBackspaceClick: () -> Unit = remember(triggerHaptic) {
+        {
+            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+            applyTransform { CalculatorEngine.backspace(it) }
+        }
+    }
+    val onClearClick: () -> Unit = remember(triggerHaptic) {
+        {
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            applyTransform { CalculatorEngine.clear(it) }
+        }
+    }
+    val onEqualsClick: () -> Unit = remember(triggerHaptic) {
+        {
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            applyTransform { CalculatorEngine.evaluate(it) }
         }
     }
 
@@ -232,50 +304,26 @@ fun MinimalCalculatorScreen(
                         history = state.history,
                         onRecall = { entry ->
                             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onStateChange(CalculatorEngine.recallFromHistory(state, entry))
+                            applyTransform { CalculatorEngine.recallFromHistory(it, entry) }
                             showHistory = false
                         },
                         onClearHistory = {
                             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onStateChange(CalculatorEngine.clearHistory(state))
+                            applyTransform { CalculatorEngine.clearHistory(it) }
                         }
                     )
                 } else {
                     CalculatorKeypad(
                         activeOperator = state.activeOperator,
                         reducedMotion = reducedMotion,
-                        onDigit = { digit ->
-                            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onStateChange(CalculatorEngine.inputDigit(state, digit))
-                        },
-                        onDecimal = {
-                            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onStateChange(CalculatorEngine.inputDecimal(state))
-                        },
-                        onOperator = { op ->
-                            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
-                            onStateChange(CalculatorEngine.inputOperator(state, op))
-                        },
-                        onToggleSign = {
-                            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onStateChange(CalculatorEngine.toggleSign(state))
-                        },
-                        onPercent = {
-                            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onStateChange(CalculatorEngine.applyPercent(state))
-                        },
-                        onBackspace = {
-                            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onStateChange(CalculatorEngine.backspace(state))
-                        },
-                        onClear = {
-                            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
-                            onStateChange(CalculatorEngine.clear(state))
-                        },
-                        onEquals = {
-                            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
-                            onStateChange(CalculatorEngine.evaluate(state))
-                        }
+                        onDigit = onDigitClick,
+                        onDecimal = onDecimalClick,
+                        onOperator = onOperatorClick,
+                        onToggleSign = onToggleSignClick,
+                        onPercent = onPercentClick,
+                        onBackspace = onBackspaceClick,
+                        onClear = onClearClick,
+                        onEquals = onEqualsClick
                     )
                 }
             }
@@ -306,11 +354,12 @@ private fun CalculatorTopBar(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.weight(1f)
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(44.dp)
                     .border(
                         width = 1.dp,
                         color = MaterialTheme.colorScheme.onBackground,
@@ -328,21 +377,18 @@ private fun CalculatorTopBar(
 
             Text(
                 text = stringResource(id = R.string.app_calculator),
-                style = TextStyle(
-                    fontFamily = OpenDyslexicFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    letterSpacing = 0.25.sp
-                ),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
+        Spacer(modifier = Modifier.width(8.dp))
+
         Box(
             modifier = Modifier
-                .heightIn(min = 38.dp)
+                .heightIn(min = 44.dp)
                 .border(
                     width = 1.dp,
                     color = MaterialTheme.colorScheme.onBackground,
@@ -352,23 +398,19 @@ private fun CalculatorTopBar(
                     if (showHistory) MaterialTheme.colorScheme.onBackground else Color.Transparent
                 )
                 .clickable(role = Role.Button, onClick = onToggleHistory)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = historyLabel,
-                style = TextStyle(
-                    fontFamily = OpenDyslexicFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 12.sp,
-                    fontFeatureSettings = "tnum"
-                ),
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                 color = if (showHistory) {
                     MaterialTheme.colorScheme.background
                 } else {
                     MaterialTheme.colorScheme.onBackground
                 },
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -386,10 +428,11 @@ private fun CalculatorDisplay(
         CalculatorError.OVERFLOW -> stringResource(id = R.string.calc_error_overflow)
         null -> state.expressionDisplay
     }
-    val previewText = state.previewDisplay
+    val previewText = remember(state) { state.previewDisplay }
+    val canCopy = remember(state) { state.error == null && state.copyableValue.isNotEmpty() }
     val scrollState = rememberScrollState()
 
-    LaunchedEffect(displayText) {
+    LaunchedEffect(displayText, scrollState.maxValue) {
         scrollState.scrollTo(scrollState.maxValue)
     }
 
@@ -412,9 +455,9 @@ private fun CalculatorDisplay(
 
     Column(
         modifier = modifier
-            .semantics { contentDescription = copyDescription }
             .clickable(
-                enabled = state.error == null && state.copyableValue.isNotEmpty(),
+                enabled = canCopy,
+                onClickLabel = copyDescription,
                 role = Role.Button,
                 onClick = onCopyClick
             )

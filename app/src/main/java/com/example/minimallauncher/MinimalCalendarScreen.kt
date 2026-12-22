@@ -1,6 +1,10 @@
 package com.example.minimallauncher
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
@@ -56,6 +60,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -78,13 +83,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.YearMonth
-import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun MinimalCalendarScreen(
@@ -100,6 +111,7 @@ fun MinimalCalendarScreen(
     val context = LocalContext.current
     val resources = LocalResources.current
     val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
 
     val triggerHaptic: (Int) -> Unit = remember(view, hapticFeedback) {
@@ -115,10 +127,13 @@ fun MinimalCalendarScreen(
     var calendars by remember { mutableStateOf<List<DeviceCalendar>>(emptyList()) }
     var events by remember { mutableStateOf<List<CalendarEventItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(hasReadPermission) }
+    var isMutating by remember { mutableStateOf(false) }
     var refreshNonce by remember { mutableIntStateOf(0) }
     var noticeText by remember { mutableStateOf<String?>(null) }
+    var noticeNonce by remember { mutableIntStateOf(0) }
+    var detailLoadJob by remember { mutableStateOf<Job?>(null) }
 
-    val today = remember { LocalDate.now() }
+    var today by remember { mutableStateOf(LocalDate.now()) }
     var selectedDateEpoch by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
     val selectedDate = remember(selectedDateEpoch) { LocalDate.ofEpochDay(selectedDateEpoch) }
     var visibleMonthYear by rememberSaveable { mutableIntStateOf(today.year) }
@@ -129,13 +144,23 @@ fun MinimalCalendarScreen(
 
     var filterCalendarId by rememberSaveable { mutableStateOf<Long?>(null) }
     var selectedEvent by remember { mutableStateOf<CalendarEventItem?>(null) }
+    var handledStartInNew by rememberSaveable { mutableStateOf(false) }
     var editorDraft by rememberSaveable(stateSaver = EventDraftSaver) {
-        mutableStateOf(
-            if (startInNewEvent) EventDraft(date = today) else null
-        )
+        mutableStateOf<EventDraft?>(null)
     }
-    var preferredCalendarId by remember {
-        mutableStateOf(CalendarRepository.loadPreferredCalendarId(context))
+    var preferredCalendarId by remember { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(Unit) {
+        preferredCalendarId = withContext(Dispatchers.IO) {
+            CalendarRepository.loadPreferredCalendarId(context)
+        }
+    }
+
+    LaunchedEffect(startInNewEvent, handledStartInNew) {
+        if (startInNewEvent && !handledStartInNew && editorDraft == null) {
+            handledStartInNew = true
+            editorDraft = EventDraft(date = today)
+        }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -148,10 +173,62 @@ fun MinimalCalendarScreen(
         }
     }
 
-    LaunchedEffect(noticeText) {
+    LaunchedEffect(noticeNonce) {
         if (noticeText != null) {
             delay(2200L)
             noticeText = null
+        }
+    }
+
+    // Re-check permissions and current date when returning from App Settings or across midnight.
+    DisposableEffect(context, lifecycleOwner) {
+        var hasCompletedInitialResume = false
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowDate = LocalDate.now()
+                if (nowDate != today) today = nowDate
+                if (hasCompletedInitialResume) {
+                    val nowRead = CalendarRepository.hasReadPermission(context)
+                    val nowWrite = CalendarRepository.hasWritePermission(context)
+                    val newlyGranted = nowRead && !hasReadPermission
+                    hasReadPermission = nowRead
+                    hasWritePermission = nowWrite
+                    if (newlyGranted) {
+                        refreshNonce += 1
+                    }
+                } else {
+                    hasCompletedInitialResume = true
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        val dateReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val nowDate = LocalDate.now()
+                if (nowDate != today) today = nowDate
+            }
+        }
+        val dateFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        val dateRegistered = runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                dateReceiver,
+                dateFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            true
+        }.getOrDefault(false)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (dateRegistered) {
+                runCatching { context.unregisterReceiver(dateReceiver) }
+            }
         }
     }
 
@@ -205,17 +282,22 @@ fun MinimalCalendarScreen(
         events = loadedEvents
         isLoading = false
 
-        // Keep detail screen fresh if open
+        // Keep detail screen fresh for the exact occurrence if open
         val activeDetail = selectedEvent
         if (activeDetail != null) {
-            val updatedMatch = loadedEvents.firstOrNull { it.eventId == activeDetail.eventId }
+            val updatedMatch = loadedEvents.firstOrNull {
+                it.eventId == activeDetail.eventId && it.startMillis == activeDetail.startMillis
+            }
             if (updatedMatch != null) {
                 selectedEvent = CalendarRepository.loadEventDetails(context, updatedMatch)
+            } else if (loadedEvents.none { it.eventId == activeDetail.eventId }) {
+                selectedEvent = null
             }
         }
     }
 
     BackHandler(enabled = true) {
+        if (isMutating) return@BackHandler
         triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
         when {
             editorDraft != null -> editorDraft = null
@@ -236,6 +318,7 @@ fun MinimalCalendarScreen(
         preferredCalendarId = preferredCalendarId,
         hasReadPermission = hasReadPermission,
         isLoading = isLoading,
+        isMutating = isMutating,
         noticeText = noticeText,
         use24Hour = use24Hour,
         reducedMotion = reducedMotion,
@@ -257,6 +340,7 @@ fun MinimalCalendarScreen(
         onJumpToToday = {
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
             val nowDate = LocalDate.now()
+            today = nowDate
             selectedDateEpoch = nowDate.toEpochDay()
             visibleMonthYear = nowDate.year
             visibleMonthValue = nowDate.monthValue
@@ -268,15 +352,18 @@ fun MinimalCalendarScreen(
         onSelectEvent = { ev ->
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
             selectedEvent = ev
-            coroutineScope.launch {
+            detailLoadJob?.cancel()
+            detailLoadJob = coroutineScope.launch {
                 val enriched = CalendarRepository.loadEventDetails(context, ev)
-                if (selectedEvent?.eventId == ev.eventId) {
+                if (selectedEvent?.eventId == ev.eventId && selectedEvent?.startMillis == ev.startMillis) {
                     selectedEvent = enriched
                 }
             }
         },
         onClearSelectedEvent = {
+            if (isMutating) return@MinimalCalendarContent
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+            detailLoadJob?.cancel()
             selectedEvent = null
         },
         onStartNewEvent = { initialDate ->
@@ -294,44 +381,69 @@ fun MinimalCalendarScreen(
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
             editorDraft = CalendarRepository.draftFromEvent(ev)
         },
+        onDraftChange = { updated ->
+            editorDraft = updated
+        },
         onDismissEditor = {
+            if (isMutating) return@MinimalCalendarContent
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
             editorDraft = null
         },
         onSaveEvent = { draft, targetCalendarId ->
+            if (isMutating) return@MinimalCalendarContent
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
             if (!hasWritePermission || targetCalendarId == null) {
-                noticeText = resources.getString(R.string.calendar_write_fallback)
-                CalendarRepository.openSystemInsertEvent(context, draft)
-                editorDraft = null
+                val opened = CalendarRepository.openSystemInsertEvent(context, draft)
+                noticeText = resources.getString(
+                    if (opened) R.string.calendar_write_fallback else R.string.calendar_event_save_failed
+                )
+                noticeNonce += 1
+                if (opened) {
+                    editorDraft = null
+                }
             } else {
+                isMutating = true
                 coroutineScope.launch {
-                    val savedId = CalendarRepository.saveEvent(context, draft, targetCalendarId)
-                    if (savedId != null) {
-                        preferredCalendarId = targetCalendarId
-                        selectedDateEpoch = draft.date.toEpochDay()
-                        visibleMonthYear = draft.date.year
-                        visibleMonthValue = draft.date.monthValue
-                        editorDraft = null
-                        selectedEvent = null
-                        noticeText = resources.getString(R.string.calendar_event_saved)
-                        refreshNonce += 1
-                    } else {
-                        noticeText = resources.getString(R.string.calendar_event_save_failed)
+                    try {
+                        val savedId = CalendarRepository.saveEvent(context, draft, targetCalendarId)
+                        if (savedId != null) {
+                            preferredCalendarId = targetCalendarId
+                            selectedDateEpoch = draft.date.toEpochDay()
+                            visibleMonthYear = draft.date.year
+                            visibleMonthValue = draft.date.monthValue
+                            editorDraft = null
+                            selectedEvent = null
+                            noticeText = resources.getString(R.string.calendar_event_saved)
+                            noticeNonce += 1
+                            refreshNonce += 1
+                        } else {
+                            noticeText = resources.getString(R.string.calendar_event_save_failed)
+                            noticeNonce += 1
+                        }
+                    } finally {
+                        isMutating = false
                     }
                 }
             }
         },
         onDeleteEvent = { ev ->
+            if (isMutating) return@MinimalCalendarContent
             triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+            isMutating = true
             coroutineScope.launch {
-                val deleted = CalendarRepository.deleteEvent(context, ev.eventId)
-                if (deleted) {
-                    selectedEvent = null
-                    noticeText = resources.getString(R.string.calendar_event_deleted)
-                    refreshNonce += 1
-                } else {
-                    noticeText = resources.getString(R.string.calendar_event_delete_failed)
+                try {
+                    val deleted = CalendarRepository.deleteEvent(context, ev.eventId)
+                    if (deleted) {
+                        selectedEvent = null
+                        noticeText = resources.getString(R.string.calendar_event_deleted)
+                        noticeNonce += 1
+                        refreshNonce += 1
+                    } else {
+                        noticeText = resources.getString(R.string.calendar_event_delete_failed)
+                        noticeNonce += 1
+                    }
+                } finally {
+                    isMutating = false
                 }
             }
         },
@@ -383,6 +495,7 @@ fun MinimalCalendarContent(
     use24Hour: Boolean,
     reducedMotion: Boolean,
     modifier: Modifier = Modifier,
+    isMutating: Boolean = false,
     onSelectDate: (LocalDate) -> Unit = {},
     onChangeMonth: (YearMonth) -> Unit = {},
     onJumpToToday: () -> Unit = {},
@@ -391,6 +504,7 @@ fun MinimalCalendarContent(
     onClearSelectedEvent: () -> Unit = {},
     onStartNewEvent: (LocalDate) -> Unit = {},
     onStartEditEvent: (CalendarEventItem) -> Unit = {},
+    onDraftChange: (EventDraft) -> Unit = {},
     onDismissEditor: () -> Unit = {},
     onSaveEvent: (EventDraft, Long?) -> Unit = { _, _ -> },
     onDeleteEvent: (CalendarEventItem) -> Unit = {},
@@ -420,8 +534,12 @@ fun MinimalCalendarContent(
     val filteredEvents = remember(events, filterCalendarId) {
         CalendarRepository.filterEventsByCalendar(events, filterCalendarId)
     }
-    val eventsByDate = remember(filteredEvents) {
-        CalendarRepository.eventsByDateMap(filteredEvents)
+    val eventsByDate = remember(filteredEvents, visibleMonth) {
+        CalendarRepository.eventsByDateMap(
+            events = filteredEvents,
+            rangeStart = visibleMonth.atDay(1),
+            rangeEndInclusive = visibleMonth.atEndOfMonth()
+        )
     }
     val writableCalendars = remember(calendars) {
         calendars.filter { it.isWritable }
@@ -442,10 +560,13 @@ fun MinimalCalendarContent(
         when {
             editorDraft != null -> {
                 CalendarEventEditorView(
-                    initialDraft = editorDraft,
+                    draft = editorDraft,
+                    today = today,
                     writableCalendars = writableCalendars,
                     preferredCalendarId = preferredCalendarId,
                     use24Hour = use24Hour,
+                    isSaving = isMutating,
+                    onDraftChange = onDraftChange,
                     onCancel = onDismissEditor,
                     onSave = onSaveEvent,
                     modifier = Modifier.fillMaxSize()
@@ -456,6 +577,7 @@ fun MinimalCalendarContent(
                 CalendarEventDetailView(
                     event = selectedEvent,
                     use24Hour = use24Hour,
+                    isDeleting = isMutating,
                     onBack = onClearSelectedEvent,
                     onEdit = { onStartEditEvent(selectedEvent) },
                     onDelete = { onDeleteEvent(selectedEvent) },
@@ -531,15 +653,13 @@ fun MinimalCalendarContent(
                         today = today,
                         visibleMonth = visibleMonth,
                         selectedDate = selectedDate,
-                        calendars = calendars,
-                        filterCalendarId = filterCalendarId,
+                        hasCalendars = calendars.isNotEmpty(),
                         filteredEvents = filteredEvents,
                         eventsByDate = eventsByDate,
                         isLoading = isLoading,
                         use24Hour = use24Hour,
                         onSelectDate = onSelectDate,
                         onChangeMonth = onChangeMonth,
-                        onSelectFilterCalendar = onSelectFilterCalendar,
                         onSelectEvent = onSelectEvent,
                         onStartNewEvent = onStartNewEvent,
                         onOpenSystemCalendar = onOpenSystemCalendar,
@@ -638,15 +758,13 @@ private fun CalendarMainBody(
     today: LocalDate,
     visibleMonth: YearMonth,
     selectedDate: LocalDate,
-    calendars: List<DeviceCalendar>,
-    filterCalendarId: Long?,
+    hasCalendars: Boolean,
     filteredEvents: List<CalendarEventItem>,
     eventsByDate: Map<LocalDate, List<CalendarEventItem>>,
     isLoading: Boolean,
     use24Hour: Boolean,
     onSelectDate: (LocalDate) -> Unit,
     onChangeMonth: (YearMonth) -> Unit,
-    onSelectFilterCalendar: (Long?) -> Unit,
     onSelectEvent: (CalendarEventItem) -> Unit,
     onStartNewEvent: (LocalDate) -> Unit,
     onOpenSystemCalendar: () -> Unit,
@@ -662,8 +780,11 @@ private fun CalendarMainBody(
         filteredEvents.filter { it.startLocalDate().isAfter(selectedDate) }.take(8)
     }
 
+    val monthHeaderLabel = remember(visibleMonth) {
+        visibleMonth.format(ClockFormatterCache.formatter("MMMM yyyy", Locale.getDefault()))
+    }
     val selectedDayHeading = remember(selectedDate) {
-        selectedDate.format(DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault()))
+        selectedDate.format(ClockFormatterCache.formatter("EEEE, MMM d", Locale.getDefault()))
             .uppercase(Locale.getDefault())
     }
 
@@ -690,7 +811,7 @@ private fun CalendarMainBody(
                     val nextDesc = stringResource(id = R.string.calendar_next_month)
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(44.dp)
                             .border(1.dp, outlineColor, RoundedCornerShape(0.dp))
                             .clickable(role = Role.Button) {
                                 onChangeMonth(visibleMonth.minusMonths(1))
@@ -706,16 +827,16 @@ private fun CalendarMainBody(
                     }
 
                     Text(
-                        text = visibleMonth.format(
-                            DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
-                        ),
+                        text = monthHeaderLabel,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                        color = fgColor
+                        color = fgColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
 
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(44.dp)
                             .border(1.dp, outlineColor, RoundedCornerShape(0.dp))
                             .clickable(role = Role.Button) {
                                 onChangeMonth(visibleMonth.plusMonths(1))
@@ -756,7 +877,7 @@ private fun CalendarMainBody(
                                 Spacer(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(42.dp)
+                                        .height(44.dp)
                                 )
                             } else {
                                 val isSelected = date == selectedDate
@@ -765,7 +886,7 @@ private fun CalendarMainBody(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(42.dp)
+                                        .heightIn(min = 44.dp)
                                         .background(if (isSelected) fgColor else Color.Transparent)
                                         .then(
                                             if (isToday && !isSelected) {
@@ -876,9 +997,11 @@ private fun CalendarMainBody(
                     Spacer(modifier = Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
+                            .heightIn(min = 44.dp)
                             .border(1.dp, fgColor, RoundedCornerShape(0.dp))
                             .clickable(role = Role.Button) { onStartNewEvent(selectedDate) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = stringResource(id = R.string.calendar_add_event),
@@ -947,7 +1070,7 @@ private fun CalendarMainBody(
                     .padding(top = 8.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (calendars.isEmpty() && !isLoading) {
+                if (!hasCalendars && !isLoading) {
                     Text(
                         text = stringResource(id = R.string.calendar_no_synced_accounts),
                         style = MaterialTheme.typography.bodySmall,
@@ -989,7 +1112,7 @@ private fun CalendarEventRow(
         val range = CalendarRepository.formatEventTimeRange(event, use24Hour)
         if (showDatePrefix) {
             val d = event.startLocalDate().format(
-                DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
+                ClockFormatterCache.formatter("EEE, MMM d", Locale.getDefault())
             )
             "$d · $range"
         } else {
@@ -1076,6 +1199,7 @@ private fun CalendarEventRow(
 private fun CalendarEventDetailView(
     event: CalendarEventItem,
     use24Hour: Boolean,
+    isDeleting: Boolean,
     onBack: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -1087,11 +1211,11 @@ private fun CalendarEventDetailView(
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val outlineColor = MaterialTheme.colorScheme.outline
 
-    var confirmDelete by remember(event.eventId) { mutableStateOf(false) }
+    var confirmDelete by remember(event.eventId, event.startMillis) { mutableStateOf(false) }
 
     val dateLabel = remember(event) {
         event.startLocalDate().format(
-            DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.getDefault())
+            ClockFormatterCache.formatter("EEEE, MMMM d, yyyy", Locale.getDefault())
         )
     }
     val timeLabel = remember(event, use24Hour) {
@@ -1356,7 +1480,7 @@ private fun CalendarEventDetailView(
                         .heightIn(min = 48.dp)
                         .border(1.dp, fgColor, RoundedCornerShape(0.dp))
                         .background(if (confirmDelete) fgColor else Color.Transparent)
-                        .clickable(role = Role.Button) {
+                        .clickable(enabled = !isDeleting, role = Role.Button) {
                             if (confirmDelete) {
                                 onDelete()
                             } else {
@@ -1379,10 +1503,13 @@ private fun CalendarEventDetailView(
 
 @Composable
 private fun CalendarEventEditorView(
-    initialDraft: EventDraft,
+    draft: EventDraft,
+    today: LocalDate,
     writableCalendars: List<DeviceCalendar>,
     preferredCalendarId: Long?,
     use24Hour: Boolean,
+    isSaving: Boolean,
+    onDraftChange: (EventDraft) -> Unit,
     onCancel: () -> Unit,
     onSave: (EventDraft, Long?) -> Unit,
     modifier: Modifier = Modifier
@@ -1392,41 +1519,29 @@ private fun CalendarEventEditorView(
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val outlineColor = MaterialTheme.colorScheme.outline
 
-    var title by remember(initialDraft) { mutableStateOf(initialDraft.title) }
-    var date by remember(initialDraft) { mutableStateOf(initialDraft.date) }
-    var startHour by remember(initialDraft) { mutableIntStateOf(initialDraft.startHour) }
-    var startMinute by remember(initialDraft) { mutableIntStateOf(initialDraft.startMinute) }
-    var durationMinutes by remember(initialDraft) { mutableIntStateOf(initialDraft.durationMinutes) }
-    var allDay by remember(initialDraft) { mutableStateOf(initialDraft.allDay) }
-    var location by remember(initialDraft) { mutableStateOf(initialDraft.location) }
-    var description by remember(initialDraft) { mutableStateOf(initialDraft.description) }
-    var recurrence by remember(initialDraft) { mutableStateOf(initialDraft.recurrence) }
-    var reminder by remember(initialDraft) { mutableStateOf(initialDraft.reminder) }
-    var validationError by remember(initialDraft) { mutableStateOf(false) }
+    var validationError by remember(draft.editingEventId) { mutableStateOf(false) }
+    var userPickedCalendar by remember(draft.editingEventId) { mutableStateOf(false) }
 
-    var selectedCalendarId by remember(initialDraft) {
-        mutableStateOf(
-            initialDraft.calendarId
-                ?: CalendarRepository.selectDefaultWritableCalendar(
-                    writableCalendars,
-                    preferredCalendarId
-                )?.id
-        )
+    val defaultCalendarId = remember(writableCalendars, preferredCalendarId) {
+        CalendarRepository.selectDefaultWritableCalendar(
+            writableCalendars,
+            preferredCalendarId
+        )?.id
     }
-    var userPickedCalendar by remember(initialDraft) { mutableStateOf(false) }
+    val effectiveCalendarId = draft.calendarId ?: defaultCalendarId
 
-    LaunchedEffect(writableCalendars) {
-        if (!userPickedCalendar && selectedCalendarId == null && writableCalendars.isNotEmpty()) {
-            selectedCalendarId = CalendarRepository.selectDefaultWritableCalendar(
-                writableCalendars,
-                preferredCalendarId
-            )?.id
+    LaunchedEffect(defaultCalendarId) {
+        if (!userPickedCalendar && draft.calendarId == null && defaultCalendarId != null) {
+            onDraftChange(draft.copy(calendarId = defaultCalendarId))
         }
     }
 
-    val isEditing = initialDraft.editingEventId != null
+    val isEditing = draft.editingEventId != null
     val titleRes = if (isEditing) R.string.calendar_edit_title else R.string.calendar_new_title
     val cancelDesc = stringResource(id = R.string.action_cancel)
+    val dateFormatted = remember(draft.date) {
+        draft.date.format(ClockFormatterCache.formatter("EEE, MMM d, yyyy", Locale.getDefault()))
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -1440,7 +1555,7 @@ private fun CalendarEventEditorView(
                 modifier = Modifier
                     .size(44.dp)
                     .border(1.dp, fgColor, RoundedCornerShape(0.dp))
-                    .clickable(role = Role.Button, onClick = onCancel)
+                    .clickable(enabled = !isSaving, role = Role.Button, onClick = onCancel)
                     .semantics { contentDescription = cancelDesc },
                 contentAlignment = Alignment.Center
             ) {
@@ -1451,6 +1566,8 @@ private fun CalendarEventEditorView(
                 text = stringResource(id = titleRes),
                 style = MaterialTheme.typography.titleLarge,
                 color = fgColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -1465,8 +1582,31 @@ private fun CalendarEventEditorView(
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Save To Calendar (Family / Personal / Google Sync)
-            if (writableCalendars.isNotEmpty()) {
+            // Save To Calendar (locked when editing an existing event so Google Sync stays intact)
+            if (isEditing && !draft.calendarDisplayName.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, outlineColor, RoundedCornerShape(0.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = draft.calendarDisplayName,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        color = fgColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = stringResource(id = R.string.calendar_google_sync_tag),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = mutedColor
+                    )
+                }
+            } else if (!isEditing && writableCalendars.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(id = R.string.calendar_save_to_label).uppercase(Locale.getDefault()),
@@ -1474,7 +1614,7 @@ private fun CalendarEventEditorView(
                         color = mutedColor
                     )
                     writableCalendars.forEach { cal ->
-                        val isSelected = selectedCalendarId == cal.id
+                        val isSelected = effectiveCalendarId == cal.id
                         val syncHint = if (cal.isGoogleAccount) {
                             stringResource(id = R.string.calendar_google_sync_tag)
                         } else {
@@ -1483,15 +1623,16 @@ private fun CalendarEventEditorView(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 44.dp)
                                 .border(
                                     width = if (isSelected) 1.5.dp else 1.dp,
                                     color = if (isSelected) fgColor else outlineColor,
                                     shape = RoundedCornerShape(0.dp)
                                 )
                                 .background(if (isSelected) fgColor else Color.Transparent)
-                                .clickable(role = Role.Button) {
+                                .clickable(enabled = !isSaving, role = Role.Button) {
                                     userPickedCalendar = true
-                                    selectedCalendarId = cal.id
+                                    onDraftChange(draft.copy(calendarId = cal.id))
                                 }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1521,10 +1662,10 @@ private fun CalendarEventEditorView(
             // Title input
             CalendarLabeledInput(
                 label = stringResource(id = R.string.calendar_field_title),
-                value = title,
+                value = draft.title,
                 placeholder = stringResource(id = R.string.calendar_field_title_hint),
                 onValueChange = {
-                    title = it
+                    onDraftChange(draft.copy(title = it))
                     if (validationError && it.isNotBlank()) validationError = false
                 },
                 singleLine = true,
@@ -1550,7 +1691,10 @@ private fun CalendarEventEditorView(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CalendarStepperButton(label = "−", onClick = { date = date.minusDays(1) })
+                    CalendarStepperButton(
+                        label = "−",
+                        onClick = { onDraftChange(draft.copy(date = draft.date.minusDays(1))) }
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -1560,30 +1704,31 @@ private fun CalendarEventEditorView(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = date.format(
-                                DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.getDefault())
-                            ),
+                            text = dateFormatted,
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = "tnum"
                             ),
                             color = fgColor,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    CalendarStepperButton(label = "+", onClick = { date = date.plusDays(1) })
+                    CalendarStepperButton(
+                        label = "+",
+                        onClick = { onDraftChange(draft.copy(date = draft.date.plusDays(1))) }
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val nowDate = remember { LocalDate.now() }
                     CalendarFilterChip(
                         label = stringResource(id = R.string.calendar_today),
-                        selected = date == nowDate,
-                        onClick = { date = nowDate }
+                        selected = draft.date == today,
+                        onClick = { onDraftChange(draft.copy(date = today)) }
                     )
                     CalendarFilterChip(
                         label = stringResource(id = R.string.calendar_tomorrow),
-                        selected = date == nowDate.plusDays(1),
-                        onClick = { date = nowDate.plusDays(1) }
+                        selected = draft.date == today.plusDays(1),
+                        onClick = { onDraftChange(draft.copy(date = today.plusDays(1))) }
                     )
                 }
             }
@@ -1592,8 +1737,9 @@ private fun CalendarEventEditorView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .border(1.dp, outlineColor, RoundedCornerShape(0.dp))
-                    .clickable(role = Role.Button) { allDay = !allDay }
+                    .clickable(role = Role.Button) { onDraftChange(draft.copy(allDay = !draft.allDay)) }
                     .padding(horizontal = 12.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -1606,23 +1752,23 @@ private fun CalendarEventEditorView(
                 Box(
                     modifier = Modifier
                         .border(1.dp, fgColor, RoundedCornerShape(0.dp))
-                        .background(if (allDay) fgColor else Color.Transparent)
+                        .background(if (draft.allDay) fgColor else Color.Transparent)
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = stringResource(id = if (allDay) R.string.option_on else R.string.option_off),
+                        text = stringResource(id = if (draft.allDay) R.string.option_on else R.string.option_off),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = if (allDay) bgColor else fgColor
+                        color = if (draft.allDay) bgColor else fgColor
                     )
                 }
             }
 
             // Start Time & Duration (when not All Day)
-            if (!allDay) {
-                val timeDisplay = remember(startHour, startMinute, use24Hour) {
-                    val lt = LocalTime.of(startHour, startMinute)
+            if (!draft.allDay) {
+                val timeDisplay = remember(draft.startHour, draft.startMinute, use24Hour) {
+                    val lt = LocalTime.of(draft.startHour, draft.startMinute)
                     lt.format(
-                        DateTimeFormatter.ofPattern(
+                        ClockFormatterCache.formatter(
                             if (use24Hour) "HH:mm" else "h:mm a",
                             Locale.getDefault()
                         )
@@ -1642,9 +1788,8 @@ private fun CalendarEventEditorView(
                         CalendarStepperButton(
                             label = "−30m",
                             onClick = {
-                                val total = ((startHour * 60 + startMinute) - 30 + 1440) % 1440
-                                startHour = total / 60
-                                startMinute = total % 60
+                                val total = ((draft.startHour * 60 + draft.startMinute) - 30 + 1440) % 1440
+                                onDraftChange(draft.copy(startHour = total / 60, startMinute = total % 60))
                             }
                         )
                         Box(
@@ -1660,15 +1805,16 @@ private fun CalendarEventEditorView(
                                     fontWeight = FontWeight.Bold,
                                     fontFeatureSettings = "tnum"
                                 ),
-                                color = fgColor
+                                color = fgColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         CalendarStepperButton(
                             label = "+30m",
                             onClick = {
-                                val total = ((startHour * 60 + startMinute) + 30) % 1440
-                                startHour = total / 60
-                                startMinute = total % 60
+                                val total = ((draft.startHour * 60 + draft.startMinute) + 30) % 1440
+                                onDraftChange(draft.copy(startHour = total / 60, startMinute = total % 60))
                             }
                         )
                     }
@@ -1680,8 +1826,8 @@ private fun CalendarEventEditorView(
                         listOf(30 to "30m", 60 to "1h", 120 to "2h", 180 to "3h").forEach { (mins, lbl) ->
                             CalendarFilterChip(
                                 label = lbl,
-                                selected = durationMinutes == mins,
-                                onClick = { durationMinutes = mins },
+                                selected = draft.durationMinutes == mins,
+                                onClick = { onDraftChange(draft.copy(durationMinutes = mins)) },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -1705,8 +1851,8 @@ private fun CalendarEventEditorView(
                     EventRecurrence.entries.forEach { option ->
                         CalendarFilterChip(
                             label = option.label,
-                            selected = recurrence == option,
-                            onClick = { recurrence = option }
+                            selected = draft.recurrence == option,
+                            onClick = { onDraftChange(draft.copy(recurrence = option)) }
                         )
                     }
                 }
@@ -1728,8 +1874,8 @@ private fun CalendarEventEditorView(
                     ReminderOption.entries.forEach { option ->
                         CalendarFilterChip(
                             label = option.label,
-                            selected = reminder == option,
-                            onClick = { reminder = option }
+                            selected = draft.reminder == option,
+                            onClick = { onDraftChange(draft.copy(reminder = option)) }
                         )
                     }
                 }
@@ -1738,9 +1884,9 @@ private fun CalendarEventEditorView(
             // Location
             CalendarLabeledInput(
                 label = stringResource(id = R.string.calendar_field_location),
-                value = location,
+                value = draft.location,
                 placeholder = stringResource(id = R.string.calendar_field_location_hint),
-                onValueChange = { location = it },
+                onValueChange = { onDraftChange(draft.copy(location = it)) },
                 singleLine = true,
                 imeAction = ImeAction.Next
             )
@@ -1748,9 +1894,9 @@ private fun CalendarEventEditorView(
             // Notes
             CalendarLabeledInput(
                 label = stringResource(id = R.string.contacts_field_notes),
-                value = description,
+                value = draft.description,
                 placeholder = stringResource(id = R.string.calendar_field_notes_hint),
-                onValueChange = { description = it },
+                onValueChange = { onDraftChange(draft.copy(description = it)) },
                 singleLine = false,
                 imeAction = ImeAction.Default
             )
@@ -1761,27 +1907,19 @@ private fun CalendarEventEditorView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp)
-                    .background(fgColor)
-                    .clickable(role = Role.Button) {
-                        if (title.trim().isEmpty()) {
+                    .background(if (isSaving) fgColor.copy(alpha = 0.5f) else fgColor)
+                    .clickable(enabled = !isSaving, role = Role.Button) {
+                        if (draft.title.trim().isEmpty()) {
                             validationError = true
                         } else {
                             onSave(
-                                EventDraft(
-                                    editingEventId = initialDraft.editingEventId,
-                                    calendarId = selectedCalendarId,
-                                    title = title.trim(),
-                                    date = date,
-                                    startHour = startHour,
-                                    startMinute = startMinute,
-                                    durationMinutes = durationMinutes,
-                                    allDay = allDay,
-                                    location = location.trim(),
-                                    description = description.trim(),
-                                    recurrence = recurrence,
-                                    reminder = reminder
+                                draft.copy(
+                                    calendarId = effectiveCalendarId,
+                                    title = draft.title.trim(),
+                                    location = draft.location.trim(),
+                                    description = draft.description.trim()
                                 ),
-                                selectedCalendarId
+                                effectiveCalendarId
                             )
                         }
                     }
@@ -1871,7 +2009,9 @@ private fun CalendarStepperButton(
                 fontWeight = FontWeight.Bold,
                 fontFeatureSettings = "tnum"
             ),
-            color = fgColor
+            color = fgColor,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -1889,7 +2029,7 @@ private fun CalendarFilterChip(
 
     Box(
         modifier = modifier
-            .heightIn(min = 38.dp)
+            .heightIn(min = 44.dp)
             .border(1.dp, if (selected) fgColor else outlineColor, RoundedCornerShape(0.dp))
             .background(if (selected) fgColor else Color.Transparent)
             .clickable(role = Role.Button, onClick = onClick)
@@ -1991,17 +2131,22 @@ private fun CalendarPermissionView(
 
 @Composable
 private fun CalendarBackArrowIcon(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val stroke = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Square, join = StrokeJoin.Miter)
-        val midY = size.height * 0.5f
-        val leftX = size.width * 0.2f
-        val rightX = size.width * 0.82f
-        drawLine(color, Offset(leftX, midY), Offset(rightX, midY), strokeWidth = stroke.width, cap = StrokeCap.Square)
-        val head = Path().apply {
-            moveTo(size.width * 0.45f, size.height * 0.24f)
-            lineTo(leftX, midY)
-            lineTo(size.width * 0.45f, size.height * 0.76f)
+    Box(
+        modifier = modifier.drawWithCache {
+            val strokeWidth = 1.75.dp.toPx()
+            val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Square, join = StrokeJoin.Miter)
+            val midY = size.height * 0.5f
+            val leftX = size.width * 0.2f
+            val rightX = size.width * 0.82f
+            val head = Path().apply {
+                moveTo(size.width * 0.45f, size.height * 0.24f)
+                lineTo(leftX, midY)
+                lineTo(size.width * 0.45f, size.height * 0.76f)
+            }
+            onDrawBehind {
+                drawLine(color, Offset(leftX, midY), Offset(rightX, midY), strokeWidth = strokeWidth, cap = StrokeCap.Square)
+                drawPath(head, color, style = stroke)
+            }
         }
-        drawPath(head, color, style = stroke)
-    }
+    )
 }

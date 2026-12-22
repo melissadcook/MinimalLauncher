@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -186,8 +187,9 @@ internal fun WeatherHeaderWidget(
             if ((snapshot?.activeAlertCount ?: 0) > 0) {
                 Box(
                     modifier = Modifier
-                        .size(18.dp)
-                        .background(fgColor),
+                        .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                        .background(fgColor)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(

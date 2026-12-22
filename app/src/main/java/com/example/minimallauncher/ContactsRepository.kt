@@ -12,8 +12,10 @@ import android.provider.ContactsContract
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
+import java.text.Normalizer
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 @Immutable
@@ -22,7 +24,9 @@ data class ContactPhone(
     val normalizedNumber: String,
     val label: String,
     val type: Int = ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
-)
+) {
+    val digitsOnly: String = normalizedNumber.filter { it.isDigit() }
+}
 
 @Immutable
 data class ContactEmail(
@@ -47,11 +51,11 @@ data class DeviceContact(
     val primaryNormalizedPhone: String?
         get() = phones.firstOrNull()?.normalizedNumber
 
-    val sectionLetter: String
-        get() = ContactsRepository.extractSectionLetter(displayName)
+    val sectionLetter: String = ContactsRepository.extractSectionLetter(displayName)
 
-    val initials: String
-        get() = ContactsRepository.extractInitials(displayName)
+    val initials: String = ContactsRepository.extractInitials(displayName)
+
+    internal val displayNameLower: String = displayName.lowercase()
 
     fun isPinnedToHome(speedDialNormalizedNumbers: Set<String>): Boolean {
         if (speedDialNormalizedNumbers.isEmpty()) return false
@@ -88,6 +92,7 @@ data class ContactDraft(
     val phone: String = "",
     val phoneType: Int = ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE,
     val email: String = "",
+    val emailType: Int = ContactsContract.CommonDataKinds.Email.TYPE_HOME,
     val note: String = "",
     val pinToHome: Boolean = false,
     val accountName: String? = null,
@@ -120,6 +125,7 @@ object ContactsRepository {
     const val MAX_NOTE_LENGTH = 500
 
     private val WHITESPACE_REGEX = Regex("\\s+")
+    private val DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
 
     fun hasReadPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(
@@ -165,6 +171,7 @@ object ContactsRepository {
                 if (idIdx < 0 || numIdx < 0) return@use
 
                 while (cursor.moveToNext()) {
+                    coroutineContext.ensureActive()
                     val contactId = cursor.getLong(idIdx)
                     val rawNumber = sanitizePhone(cursor.getString(numIdx).orEmpty())
                     val normalized = SpeedDialRepository.normalizePhoneNumber(rawNumber)
@@ -217,6 +224,7 @@ object ContactsRepository {
                 if (idIdx < 0 || addrIdx < 0) return@use
 
                 while (cursor.moveToNext()) {
+                    coroutineContext.ensureActive()
                     val contactId = cursor.getLong(idIdx)
                     val address = cursor.getString(addrIdx).orEmpty().trim().take(MAX_EMAIL_LENGTH)
                     if (address.isEmpty()) continue
@@ -238,7 +246,36 @@ object ContactsRepository {
             }
         }
 
-        // 3. Load contacts header table in a single pass.
+        // 3. Load all notes in a single batch query (eliminates edit-race note loss & enables note search).
+        val notesByContactId = HashMap<Long, String>()
+        runCatching {
+            val noteProjection = arrayOf(
+                ContactsContract.Data.CONTACT_ID,
+                ContactsContract.CommonDataKinds.Note.NOTE
+            )
+            resolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                noteProjection,
+                "${ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE),
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(ContactsContract.Data.CONTACT_ID)
+                val noteIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Note.NOTE)
+                if (idIdx < 0 || noteIdx < 0) return@use
+                while (cursor.moveToNext()) {
+                    coroutineContext.ensureActive()
+                    val contactId = cursor.getLong(idIdx)
+                    if (notesByContactId.containsKey(contactId)) continue
+                    val noteText = cursor.getString(noteIdx).orEmpty().trim().take(MAX_NOTE_LENGTH)
+                    if (noteText.isNotEmpty()) {
+                        notesByContactId[contactId] = noteText
+                    }
+                }
+            }
+        }
+
+        // 4. Load contacts header table in a single pass.
         val result = ArrayList<DeviceContact>()
         runCatching {
             val contactProjection = arrayOf(
@@ -261,6 +298,7 @@ object ContactsRepository {
                 if (idIdx < 0) return@use
 
                 while (cursor.moveToNext()) {
+                    coroutineContext.ensureActive()
                     val contactId = cursor.getLong(idIdx)
                     val lookupKey = if (lookupIdx >= 0) cursor.getString(lookupIdx).orEmpty() else ""
                     val rawName = if (nameIdx >= 0) sanitizeName(cursor.getString(nameIdx).orEmpty()) else ""
@@ -279,6 +317,7 @@ object ContactsRepository {
                             displayName = displayName,
                             phones = phones,
                             emails = emails,
+                            note = notesByContactId[contactId].orEmpty(),
                             starred = starred
                         )
                     )
@@ -287,7 +326,9 @@ object ContactsRepository {
         }
 
         result.sortWith(
-            compareBy<DeviceContact> { it.displayName.lowercase() }
+            compareBy<DeviceContact> { it.sectionLetter == "#" }
+                .thenBy { it.sectionLetter }
+                .thenBy { it.displayNameLower }
                 .thenBy { it.contactId }
         )
         result
@@ -309,16 +350,13 @@ object ContactsRepository {
                 args,
                 null
             )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val noteIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Note.NOTE)
-                    if (noteIdx >= 0) {
-                        cursor.getString(noteIdx).orEmpty().trim().take(MAX_NOTE_LENGTH)
-                    } else {
-                        ""
-                    }
-                } else {
-                    ""
+                val noteIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Note.NOTE)
+                if (noteIdx < 0) return@use ""
+                while (cursor.moveToNext()) {
+                    val value = cursor.getString(noteIdx).orEmpty().trim().take(MAX_NOTE_LENGTH)
+                    if (value.isNotEmpty()) return@use value
                 }
+                ""
             }.orEmpty()
         }.getOrDefault("")
     }
@@ -542,7 +580,7 @@ object ContactsRepository {
                 mimeType = ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
                 values = mapOf(
                     ContactsContract.CommonDataKinds.Email.ADDRESS to cleanEmail,
-                    ContactsContract.CommonDataKinds.Email.TYPE to ContactsContract.CommonDataKinds.Email.TYPE_HOME
+                    ContactsContract.CommonDataKinds.Email.TYPE to draft.emailType
                 ),
                 shouldKeep = cleanEmail.isNotEmpty()
             )
@@ -591,10 +629,11 @@ object ContactsRepository {
         }
 
     fun openSystemContact(context: Context, contact: DeviceContact): Boolean {
+        val fallbackUri = ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, contact.contactId)
         val lookupUri = if (contact.lookupKey.isNotBlank()) {
-            ContactsContract.Contacts.getLookupUri(contact.contactId, contact.lookupKey)
+            ContactsContract.Contacts.getLookupUri(contact.contactId, contact.lookupKey) ?: fallbackUri
         } else {
-            ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, contact.contactId)
+            fallbackUri
         }
         val candidates = listOf(
             Intent(Intent.ACTION_VIEW, lookupUri),
@@ -604,10 +643,11 @@ object ContactsRepository {
     }
 
     fun openSystemEditContact(context: Context, contact: DeviceContact): Boolean {
+        val fallbackUri = ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, contact.contactId)
         val lookupUri = if (contact.lookupKey.isNotBlank()) {
-            ContactsContract.Contacts.getLookupUri(contact.contactId, contact.lookupKey)
+            ContactsContract.Contacts.getLookupUri(contact.contactId, contact.lookupKey) ?: fallbackUri
         } else {
-            ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, contact.contactId)
+            fallbackUri
         }
         val candidates = listOf(
             Intent(Intent.ACTION_EDIT, lookupUri),
@@ -619,7 +659,7 @@ object ContactsRepository {
     fun openEmail(context: Context, emailAddress: String): Boolean {
         val clean = emailAddress.trim()
         if (clean.isEmpty()) return false
-        val intent = Intent(Intent.ACTION_SENDTO, "mailto:${Uri.encode(clean)}".toUri())
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("mailto", clean, null))
         return AppLauncher.launchCandidates(context, listOf(intent), null)
     }
 
@@ -649,14 +689,12 @@ object ContactsRepository {
             val idIdx = cursor.getColumnIndex(ContactsContract.RawContacts._ID)
             val roIdx = cursor.getColumnIndex(ContactsContract.RawContacts.RAW_CONTACT_IS_READ_ONLY)
             if (idIdx < 0) return@use null
-            var fallbackId: Long? = null
             while (cursor.moveToNext()) {
                 val rawId = cursor.getLong(idIdx)
                 val isReadOnly = roIdx >= 0 && cursor.getInt(roIdx) == 1
                 if (!isReadOnly) return@use rawId
-                if (fallbackId == null) fallbackId = rawId
             }
-            fallbackId
+            null
         }
     }
 
@@ -745,15 +783,14 @@ object ContactsRepository {
             }
             if (trimmedQuery.isEmpty()) return@filter true
 
-            if (contact.displayName.lowercase().contains(lowerQuery)) return@filter true
-            if (contact.emails.any { it.address.lowercase().contains(lowerQuery) }) return@filter true
-            if (contact.note.isNotEmpty() && contact.note.lowercase().contains(lowerQuery)) {
+            if (contact.displayNameLower.contains(lowerQuery)) return@filter true
+            if (contact.emails.any { it.address.contains(trimmedQuery, ignoreCase = true) }) return@filter true
+            if (contact.note.isNotEmpty() && contact.note.contains(trimmedQuery, ignoreCase = true)) {
                 return@filter true
             }
             if (contact.phones.any { phone ->
-                    phone.number.lowercase().contains(lowerQuery) ||
-                        (digitQuery.isNotEmpty() &&
-                            phone.normalizedNumber.filter { it.isDigit() }.contains(digitQuery))
+                    phone.number.contains(trimmedQuery, ignoreCase = true) ||
+                        (digitQuery.isNotEmpty() && phone.digitsOnly.contains(digitQuery))
                 }
             ) {
                 return@filter true
@@ -767,7 +804,7 @@ object ContactsRepository {
         val sorted = contacts.sortedWith(
             compareBy<DeviceContact> { it.sectionLetter == "#" }
                 .thenBy { it.sectionLetter }
-                .thenBy { it.displayName.lowercase() }
+                .thenBy { it.displayNameLower }
                 .thenBy { it.contactId }
         )
         val grouped = LinkedHashMap<String, MutableList<DeviceContact>>()
@@ -780,7 +817,11 @@ object ContactsRepository {
     }
 
     fun extractSectionLetter(displayName: String): String {
-        val first = displayName.trim().firstOrNull() ?: return "#"
+        val trimmed = displayName.trim()
+        if (trimmed.isEmpty()) return "#"
+        val normalized = Normalizer.normalize(trimmed.substring(0, 1), Normalizer.Form.NFD)
+            .replace(DIACRITICS_REGEX, "")
+        val first = normalized.firstOrNull() ?: return "#"
         val upper = first.uppercaseChar()
         return if (upper in 'A'..'Z') upper.toString() else "#"
     }

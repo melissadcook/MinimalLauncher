@@ -89,9 +89,12 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -153,6 +156,13 @@ private val ContactDraftSaver = listSaver<ContactDraft?, Any>(
     }
 )
 
+private val CONTACT_PHONE_TYPE_OPTIONS = listOf(
+    ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE to R.string.contacts_phone_mobile,
+    ContactsContract.CommonDataKinds.Phone.TYPE_HOME to R.string.contacts_phone_home,
+    ContactsContract.CommonDataKinds.Phone.TYPE_WORK to R.string.contacts_phone_work,
+    ContactsContract.CommonDataKinds.Phone.TYPE_OTHER to R.string.contacts_phone_other
+)
+
 private enum class ContactsScreenMode {
     LIST,
     DETAIL,
@@ -200,22 +210,29 @@ fun MinimalContactsScreen(
     var isLoading by remember { mutableStateOf(hasReadPermission) }
     var refreshNonce by remember { mutableIntStateOf(0) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
+    var statusNoticeNonce by remember { mutableIntStateOf(0) }
 
     var selectedContactId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var selectedContactNote by remember { mutableStateOf("") }
     var editorDraft by rememberSaveable(stateSaver = ContactDraftSaver) {
         mutableStateOf<ContactDraft?>(null)
     }
+    var handledStartInNew by rememberSaveable { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
-    var pendingWriteAction by remember { mutableStateOf(PendingWriteAction.NONE) }
-    var pendingStarTarget by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
-    var pendingDeleteId by remember { mutableStateOf<Long?>(null) }
+    var isDeleting by remember { mutableStateOf(false) }
+    var isTogglingStar by remember { mutableStateOf(false) }
+    var pendingWriteActionName by rememberSaveable { mutableStateOf(PendingWriteAction.NONE.name) }
+    var pendingStarContactId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingStarValue by rememberSaveable { mutableStateOf(false) }
+    var pendingDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val showNotice: (String) -> Unit = remember {
-        { message -> statusNotice = message }
+        { message ->
+            statusNotice = message
+            statusNoticeNonce += 1
+        }
     }
 
-    LaunchedEffect(statusNotice) {
+    LaunchedEffect(statusNoticeNonce) {
         if (statusNotice != null) {
             delay(1800L)
             statusNotice = null
@@ -239,7 +256,6 @@ fun MinimalContactsScreen(
         selectedContactId?.let { id -> contacts.firstOrNull { it.contactId == id } }
     }
     val currentSelectedContactState by rememberUpdatedState(currentSelectedContact)
-    val currentSelectedNoteState by rememberUpdatedState(selectedContactNote)
     val currentWritableAccounts by rememberUpdatedState(writableAccounts)
 
     val newContactDraftForDefaultAccount: () -> ContactDraft = remember {
@@ -256,8 +272,9 @@ fun MinimalContactsScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasWritePermission = granted || ContactsRepository.hasWritePermission(context)
-        val action = pendingWriteAction
-        pendingWriteAction = PendingWriteAction.NONE
+        val action = PendingWriteAction.entries.firstOrNull { it.name == pendingWriteActionName }
+            ?: PendingWriteAction.NONE
+        pendingWriteActionName = PendingWriteAction.NONE.name
 
         if (hasWritePermission) {
             when (action) {
@@ -274,33 +291,46 @@ fun MinimalContactsScreen(
                             phoneType = target.phones.firstOrNull()?.type
                                 ?: ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE,
                             email = target.emails.firstOrNull()?.address.orEmpty(),
-                            note = currentSelectedNoteState
+                            emailType = target.emails.firstOrNull()?.type
+                                ?: ContactsContract.CommonDataKinds.Email.TYPE_HOME,
+                            note = target.note
                         )
                     }
                 }
                 PendingWriteAction.DELETE -> {
                     val id = pendingDeleteId
                     pendingDeleteId = null
-                    if (id != null) {
+                    if (id != null && !isDeleting) {
+                        isDeleting = true
                         coroutineScope.launch {
-                            val deleted = ContactsRepository.deleteContact(context, id)
-                            if (deleted) {
-                                selectedContactId = null
-                                showNotice(resources.getString(R.string.contacts_deleted))
-                                refreshNonce += 1
-                            } else {
-                                showNotice(resources.getString(R.string.contacts_delete_failed))
+                            try {
+                                val deleted = ContactsRepository.deleteContact(context, id)
+                                if (deleted) {
+                                    selectedContactId = null
+                                    showNotice(resources.getString(R.string.contacts_deleted))
+                                    refreshNonce += 1
+                                } else {
+                                    showNotice(resources.getString(R.string.contacts_delete_failed))
+                                }
+                            } finally {
+                                isDeleting = false
                             }
                         }
                     }
                 }
                 PendingWriteAction.STAR -> {
-                    val target = pendingStarTarget
-                    pendingStarTarget = null
-                    if (target != null) {
+                    val starId = pendingStarContactId
+                    val starVal = pendingStarValue
+                    pendingStarContactId = null
+                    if (starId != null && !isTogglingStar) {
+                        isTogglingStar = true
                         coroutineScope.launch {
-                            if (ContactsRepository.setStarred(context, target.first, target.second)) {
-                                refreshNonce += 1
+                            try {
+                                if (ContactsRepository.setStarred(context, starId, starVal)) {
+                                    refreshNonce += 1
+                                }
+                            } finally {
+                                isTogglingStar = false
                             }
                         }
                     }
@@ -308,7 +338,7 @@ fun MinimalContactsScreen(
                 PendingWriteAction.NONE -> Unit
             }
         } else {
-            pendingStarTarget = null
+            pendingStarContactId = null
             pendingDeleteId = null
             // Family Link / denied WRITE_CONTACTS fallback: hand off to system Contacts intent.
             when (action) {
@@ -335,16 +365,21 @@ fun MinimalContactsScreen(
         }
     }
 
-    // Re-check permissions when returning from Settings or system Contacts.
+    // Re-check permissions when returning from Settings or system Contacts (skipping initial attach).
     DisposableEffect(context, lifecycleOwner) {
+        var hasCompletedInitialResume = false
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val readNow = ContactsRepository.hasReadPermission(context)
-                val writeNow = ContactsRepository.hasWritePermission(context)
-                hasReadPermission = readNow
-                hasWritePermission = writeNow
-                if (readNow) {
-                    refreshNonce += 1
+                if (hasCompletedInitialResume) {
+                    val readNow = ContactsRepository.hasReadPermission(context)
+                    val writeNow = ContactsRepository.hasWritePermission(context)
+                    hasReadPermission = readNow
+                    hasWritePermission = writeNow
+                    if (readNow) {
+                        refreshNonce += 1
+                    }
+                } else {
+                    hasCompletedInitialResume = true
                 }
             }
         }
@@ -397,44 +432,24 @@ fun MinimalContactsScreen(
         val accounts = ContactsRepository.loadWritableAccounts(context)
         contacts = loaded
         writableAccounts = accounts
-        // If editor was opened right before accounts finished loading, upgrade Device default to Google.
-        val currentDraft = editorDraft
-        if (currentDraft != null &&
-            currentDraft.contactId == null &&
-            currentDraft.targetAccount.isDeviceLocal
-        ) {
-            val preferred = ContactsRepository.selectPreferredAccount(accounts)
-            if (preferred.isGoogle) {
-                editorDraft = currentDraft.copy(
-                    accountName = preferred.accountName,
-                    accountType = preferred.accountType
-                )
-            }
+        if (selectedContactId != null && loaded.none { it.contactId == selectedContactId }) {
+            selectedContactId = null
         }
         isLoading = false
     }
 
-    // Load contact notes lazily when viewing a contact's detail screen.
-    LaunchedEffect(selectedContactId, hasReadPermission, refreshNonce) {
-        val id = selectedContactId
-        selectedContactNote = if (id != null && hasReadPermission) {
-            ContactsRepository.loadContactNote(context, id)
-        } else {
-            ""
-        }
-    }
-
-    // If opened via long-press "New Contact" shortcut, launch straight into New Contact flow.
-    LaunchedEffect(startInNewContact) {
-        if (startInNewContact) {
+    // If opened via long-press "New Contact" shortcut, launch once into New Contact flow.
+    LaunchedEffect(startInNewContact, handledStartInNew) {
+        if (startInNewContact && !handledStartInNew && editorDraft == null) {
+            handledStartInNew = true
             if (ContactsRepository.hasWritePermission(context)) {
                 editorDraft = newContactDraftForDefaultAccount()
             } else {
-                pendingWriteAction = PendingWriteAction.CREATE
+                pendingWriteActionName = PendingWriteAction.CREATE.name
                 runCatching {
                     writePermissionLauncher.launch(Manifest.permission.WRITE_CONTACTS)
                 }.onFailure {
-                    pendingWriteAction = PendingWriteAction.NONE
+                    pendingWriteActionName = PendingWriteAction.NONE.name
                     AppLauncher.launchNewContact(context)
                 }
             }
@@ -446,11 +461,11 @@ fun MinimalContactsScreen(
             if (ContactsRepository.hasWritePermission(context)) {
                 editorDraft = newContactDraftForDefaultAccount()
             } else {
-                pendingWriteAction = PendingWriteAction.CREATE
+                pendingWriteActionName = PendingWriteAction.CREATE.name
                 runCatching {
                     writePermissionLauncher.launch(Manifest.permission.WRITE_CONTACTS)
                 }.onFailure {
-                    pendingWriteAction = PendingWriteAction.NONE
+                    pendingWriteActionName = PendingWriteAction.NONE.name
                     AppLauncher.launchNewContact(context)
                 }
             }
@@ -467,14 +482,16 @@ fun MinimalContactsScreen(
                     phoneType = contact.phones.firstOrNull()?.type
                         ?: ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE,
                     email = contact.emails.firstOrNull()?.address.orEmpty(),
-                    note = note
+                    emailType = contact.emails.firstOrNull()?.type
+                        ?: ContactsContract.CommonDataKinds.Email.TYPE_HOME,
+                    note = note.ifBlank { contact.note }
                 )
             } else {
-                pendingWriteAction = PendingWriteAction.EDIT
+                pendingWriteActionName = PendingWriteAction.EDIT.name
                 runCatching {
                     writePermissionLauncher.launch(Manifest.permission.WRITE_CONTACTS)
                 }.onFailure {
-                    pendingWriteAction = PendingWriteAction.NONE
+                    pendingWriteActionName = PendingWriteAction.NONE.name
                     ContactsRepository.openSystemEditContact(context, contact)
                 }
             }
@@ -483,21 +500,29 @@ fun MinimalContactsScreen(
 
     val requestToggleStar: (DeviceContact) -> Unit = remember(context, coroutineScope, writePermissionLauncher) {
         { contact ->
-            val targetStarred = !contact.starred
-            if (ContactsRepository.hasWritePermission(context)) {
-                coroutineScope.launch {
-                    if (ContactsRepository.setStarred(context, contact.contactId, targetStarred)) {
-                        refreshNonce += 1
+            if (!isTogglingStar) {
+                val targetStarred = !contact.starred
+                if (ContactsRepository.hasWritePermission(context)) {
+                    isTogglingStar = true
+                    coroutineScope.launch {
+                        try {
+                            if (ContactsRepository.setStarred(context, contact.contactId, targetStarred)) {
+                                refreshNonce += 1
+                            }
+                        } finally {
+                            isTogglingStar = false
+                        }
                     }
-                }
-            } else {
-                pendingStarTarget = contact.contactId to targetStarred
-                pendingWriteAction = PendingWriteAction.STAR
-                runCatching {
-                    writePermissionLauncher.launch(Manifest.permission.WRITE_CONTACTS)
-                }.onFailure {
-                    pendingStarTarget = null
-                    pendingWriteAction = PendingWriteAction.NONE
+                } else {
+                    pendingStarContactId = contact.contactId
+                    pendingStarValue = targetStarred
+                    pendingWriteActionName = PendingWriteAction.STAR.name
+                    runCatching {
+                        writePermissionLauncher.launch(Manifest.permission.WRITE_CONTACTS)
+                    }.onFailure {
+                        pendingStarContactId = null
+                        pendingWriteActionName = PendingWriteAction.NONE.name
+                    }
                 }
             }
         }
@@ -511,30 +536,39 @@ fun MinimalContactsScreen(
         showNotice
     ) {
         { contact ->
-            if (ContactsRepository.hasWritePermission(context)) {
-                coroutineScope.launch {
-                    val deleted = ContactsRepository.deleteContact(context, contact.contactId)
-                    if (deleted) {
-                        selectedContactId = null
-                        showNotice(resources.getString(R.string.contacts_deleted))
-                        refreshNonce += 1
-                    } else {
-                        showNotice(resources.getString(R.string.contacts_delete_failed))
+            if (!isDeleting) {
+                if (ContactsRepository.hasWritePermission(context)) {
+                    isDeleting = true
+                    coroutineScope.launch {
+                        try {
+                            val deleted = ContactsRepository.deleteContact(context, contact.contactId)
+                            if (deleted) {
+                                selectedContactId = null
+                                showNotice(resources.getString(R.string.contacts_deleted))
+                                refreshNonce += 1
+                            } else {
+                                showNotice(resources.getString(R.string.contacts_delete_failed))
+                            }
+                        } finally {
+                            isDeleting = false
+                        }
                     }
-                }
-            } else {
-                pendingDeleteId = contact.contactId
-                pendingWriteAction = PendingWriteAction.DELETE
-                runCatching {
-                    writePermissionLauncher.launch(Manifest.permission.WRITE_CONTACTS)
-                }.onFailure {
-                    pendingDeleteId = null
-                    pendingWriteAction = PendingWriteAction.NONE
-                    ContactsRepository.openSystemContact(context, contact)
+                } else {
+                    pendingDeleteId = contact.contactId
+                    pendingWriteActionName = PendingWriteAction.DELETE.name
+                    runCatching {
+                        writePermissionLauncher.launch(Manifest.permission.WRITE_CONTACTS)
+                    }.onFailure {
+                        pendingDeleteId = null
+                        pendingWriteActionName = PendingWriteAction.NONE.name
+                        ContactsRepository.openSystemContact(context, contact)
+                    }
                 }
             }
         }
     }
+
+    val currentSpeedDialContacts by rememberUpdatedState(speedDialContacts)
 
     val handleSaveDraft: (ContactDraft) -> Unit = remember(
         context,
@@ -547,25 +581,43 @@ fun MinimalContactsScreen(
             if (!isSaving) {
                 isSaving = true
                 coroutineScope.launch {
-                    val isUpdate = draft.contactId != null
-                    val saved = if (isUpdate) {
-                        ContactsRepository.updateContact(context, draft)
-                    } else {
-                        ContactsRepository.createContact(context, draft)
-                    }
-                    isSaving = false
-                    if (saved) {
-                        val cleanName = ContactsRepository.sanitizeName(draft.name)
-                            .ifEmpty { ContactsRepository.sanitizePhone(draft.phone) }
-                        val cleanPhone = ContactsRepository.sanitizePhone(draft.phone)
-                        if (!isUpdate && draft.pinToHome && cleanPhone.isNotEmpty()) {
-                            onTogglePinToHome(cleanName, cleanPhone)
+                    try {
+                        val isUpdate = draft.contactId != null
+                        val saved = if (isUpdate) {
+                            ContactsRepository.updateContact(context, draft)
+                        } else {
+                            ContactsRepository.createContact(context, draft)
                         }
-                        editorDraft = null
-                        showNotice(resources.getString(R.string.contacts_saved))
-                        refreshNonce += 1
-                    } else {
-                        showNotice(resources.getString(R.string.contacts_save_failed))
+                        if (saved) {
+                            val cleanName = ContactsRepository.sanitizeName(draft.name)
+                                .ifEmpty { ContactsRepository.sanitizePhone(draft.phone) }
+                            val cleanPhone = ContactsRepository.sanitizePhone(draft.phone)
+                            val normalizedPhone = SpeedDialRepository.normalizePhoneNumber(cleanPhone)
+                            if (!isUpdate && draft.pinToHome && normalizedPhone.isNotEmpty()) {
+                                val alreadyPinned = currentSpeedDialContacts.any {
+                                    SpeedDialRepository.normalizePhoneNumber(it.phoneNumber) == normalizedPhone
+                                }
+                                if (!alreadyPinned) {
+                                    if (currentSpeedDialContacts.size >= SpeedDialRepository.MAX_CONTACTS) {
+                                        showNotice(
+                                            resources.getString(
+                                                R.string.speed_dial_max_reached,
+                                                SpeedDialRepository.MAX_CONTACTS
+                                            )
+                                        )
+                                    } else {
+                                        onTogglePinToHome(cleanName, cleanPhone)
+                                    }
+                                }
+                            }
+                            editorDraft = null
+                            showNotice(resources.getString(R.string.contacts_saved))
+                            refreshNonce += 1
+                        } else {
+                            showNotice(resources.getString(R.string.contacts_save_failed))
+                        }
+                    } finally {
+                        isSaving = false
                     }
                 }
             }
@@ -580,7 +632,7 @@ fun MinimalContactsScreen(
         hasPromptedPermission = hasPromptedReadPermission,
         isLoading = isLoading,
         selectedContactId = selectedContactId,
-        selectedContactNote = selectedContactNote,
+        selectedContactNote = currentSelectedContact?.note.orEmpty(),
         editorDraft = editorDraft,
         isSaving = isSaving,
         statusNotice = statusNotice,
@@ -597,19 +649,31 @@ fun MinimalContactsScreen(
                 )
             }
         },
-        onOpenAppSettings = { ContactsRepository.openAppDetailsSettings(context) },
+        onOpenAppSettings = {
+            if (!ContactsRepository.openAppDetailsSettings(context)) {
+                showNotice(resources.getString(R.string.contacts_save_failed))
+            }
+        },
         onOpenSystemContacts = onOpenSystemContacts,
         onSelectContact = { selectedContactId = it.contactId },
-        onClearSelectedContact = { selectedContactId = null },
+        onClearSelectedContact = {
+            if (!isDeleting) selectedContactId = null
+        },
         onStartCreateContact = requestStartCreate,
         onStartEditContact = requestStartEdit,
-        onDismissEditor = { editorDraft = null },
+        onDismissEditor = {
+            if (!isSaving) editorDraft = null
+        },
         onSaveDraft = handleSaveDraft,
         onToggleStar = requestToggleStar,
         onDeleteContact = requestDeleteContact,
         onCallNumber = onCallNumber,
         onMessageNumber = onMessageNumber,
-        onEmailAddress = { email -> ContactsRepository.openEmail(context, email) },
+        onEmailAddress = { email ->
+            if (!ContactsRepository.openEmail(context, email)) {
+                showNotice(resources.getString(R.string.speed_dial_contact_unavailable, email))
+            }
+        },
         onTogglePinToHome = { name, phone ->
             val normalized = SpeedDialRepository.normalizePhoneNumber(phone)
             val alreadyPinned = speedDialContacts.any {
@@ -626,7 +690,11 @@ fun MinimalContactsScreen(
                 onTogglePinToHome(name, phone)
             }
         },
-        onOpenInSystemContact = { contact -> ContactsRepository.openSystemContact(context, contact) },
+        onOpenInSystemContact = { contact ->
+            if (!ContactsRepository.openSystemContact(context, contact)) {
+                showNotice(resources.getString(R.string.speed_dial_contact_unavailable, contact.displayName))
+            }
+        },
         onCopyText = { text ->
             val copied = runCatching {
                 val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -826,10 +894,12 @@ internal fun MinimalContactsContent(
                                     onCopyText(text)
                                 },
                                 onTogglePinToHome = {
-                                    val primaryPhone = contact.primaryPhone
-                                    if (!primaryPhone.isNullOrBlank()) {
+                                    val targetPhone = contact.phones.firstOrNull {
+                                        it.normalizedNumber in speedDialNormalized
+                                    }?.number ?: contact.primaryPhone
+                                    if (!targetPhone.isNullOrBlank()) {
                                         triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
-                                        onTogglePinToHome(contact.displayName, primaryPhone)
+                                        onTogglePinToHome(contact.displayName, targetPhone)
                                     }
                                 },
                                 onOpenInSystem = {
@@ -911,9 +981,11 @@ internal fun MinimalContactsContent(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(bottom = 22.dp)
                     .background(MaterialTheme.colorScheme.onBackground)
                     .border(1.dp, MaterialTheme.colorScheme.background, RoundedCornerShape(0.dp))
+                    .semantics { liveRegion = LiveRegionMode.Polite }
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Text(
@@ -1152,8 +1224,9 @@ private fun ContactsListView(
                 }
 
                 if (showIndexRail) {
+                    val sectionLetters = remember(sections) { sections.map { it.letter } }
                     AlphabetIndexRail(
-                        letters = sections.map { it.letter },
+                        letters = sectionLetters,
                         onSelectLetter = { letter ->
                             val targetIndex = sectionIndexMap[letter] ?: return@AlphabetIndexRail
                             onIndexTick()
@@ -1234,7 +1307,7 @@ private fun ContactsSearchBar(
         if (query.isNotEmpty()) {
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(44.dp)
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(0.dp))
                     .semantics { contentDescription = clearDesc }
                     .clickable(role = Role.Button, onClick = { onQueryChange("") }),
@@ -1242,7 +1315,7 @@ private fun ContactsSearchBar(
             ) {
                 CloseCrossGlyph(
                     color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.size(11.dp)
+                    modifier = Modifier.size(13.dp)
                 )
             }
         }
@@ -1405,6 +1478,7 @@ private fun AlphabetIndexRail(
     if (letters.isEmpty()) return
     var railHeightPx by remember { mutableIntStateOf(1) }
     var lastLetter by remember { mutableStateOf<String?>(null) }
+    val currentOnSelectLetter by rememberUpdatedState(onSelectLetter)
 
     val dispatchAtY: (Float) -> Unit = { y ->
         if (railHeightPx > 0 && letters.isNotEmpty()) {
@@ -1413,14 +1487,15 @@ private fun AlphabetIndexRail(
             val letter = letters[index]
             if (letter != lastLetter) {
                 lastLetter = letter
-                onSelectLetter(letter)
+                currentOnSelectLetter(letter)
             }
         }
     }
 
     Column(
         modifier = modifier
-            .width(22.dp)
+            .width(28.dp)
+            .systemGestureExclusion()
             .onSizeChanged { railHeightPx = it.height.coerceAtLeast(1) }
             .pointerInput(letters) {
                 detectTapGestures { offset ->
@@ -1500,7 +1575,7 @@ private fun ContactDetailView(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .border(1.dp, MaterialTheme.colorScheme.onBackground, RoundedCornerShape(0.dp))
                         .background(
                             if (contact.starred) MaterialTheme.colorScheme.onBackground else Color.Transparent
@@ -1820,52 +1895,63 @@ private fun ContactEditorView(
     onSave: (ContactDraft) -> Unit
 ) {
     val isEditing = initialDraft.contactId != null
-    var name by remember(initialDraft) { mutableStateOf(initialDraft.name) }
-    var phone by remember(initialDraft) { mutableStateOf(initialDraft.phone) }
-    var phoneType by remember(initialDraft) { mutableIntStateOf(initialDraft.phoneType) }
-    var email by remember(initialDraft) { mutableStateOf(initialDraft.email) }
-    var note by remember(initialDraft) { mutableStateOf(initialDraft.note) }
-    var pinToHome by remember(initialDraft) { mutableStateOf(initialDraft.pinToHome) }
-    var selectedAccount by remember(initialDraft) {
-        mutableStateOf(
-            if (initialDraft.targetAccount.isGoogle) {
-                initialDraft.targetAccount
-            } else {
-                ContactsRepository.selectPreferredAccount(writableAccounts)
-            }
-        )
+    var name by rememberSaveable(initialDraft) { mutableStateOf(initialDraft.name) }
+    var phone by rememberSaveable(initialDraft) { mutableStateOf(initialDraft.phone) }
+    var phoneType by rememberSaveable(initialDraft) { mutableIntStateOf(initialDraft.phoneType) }
+    var email by rememberSaveable(initialDraft) { mutableStateOf(initialDraft.email) }
+    var note by rememberSaveable(initialDraft) { mutableStateOf(initialDraft.note) }
+    var pinToHome by rememberSaveable(initialDraft) { mutableStateOf(initialDraft.pinToHome) }
+    val initialAccount = remember(initialDraft, writableAccounts) {
+        if (initialDraft.targetAccount.isGoogle) {
+            initialDraft.targetAccount
+        } else {
+            ContactsRepository.selectPreferredAccount(writableAccounts)
+        }
     }
-    var userPickedAccount by remember(initialDraft) { mutableStateOf(false) }
+    var selectedAccountName by rememberSaveable(initialDraft) { mutableStateOf(initialAccount.accountName) }
+    var selectedAccountType by rememberSaveable(initialDraft) { mutableStateOf(initialAccount.accountType) }
+    val selectedAccount = remember(selectedAccountName, selectedAccountType) {
+        if (!selectedAccountName.isNullOrBlank() && !selectedAccountType.isNullOrBlank()) {
+            ContactAccount(selectedAccountName, selectedAccountType)
+        } else {
+            ContactAccount.DEVICE
+        }
+    }
+    var userPickedAccount by rememberSaveable(initialDraft) { mutableStateOf(false) }
     LaunchedEffect(writableAccounts) {
         if (!userPickedAccount && selectedAccount.isDeviceLocal) {
             val preferred = ContactsRepository.selectPreferredAccount(writableAccounts)
             if (preferred.isGoogle) {
-                selectedAccount = preferred
+                selectedAccountName = preferred.accountName
+                selectedAccountType = preferred.accountType
             }
         }
     }
-    var validationError by remember(initialDraft) { mutableStateOf(false) }
+    var validationError by rememberSaveable(initialDraft) { mutableStateOf(false) }
 
     val submit: () -> Unit = {
-        val cleanName = ContactsRepository.sanitizeName(name)
-        val cleanPhone = ContactsRepository.sanitizePhone(phone)
-        if (cleanName.isEmpty() && SpeedDialRepository.normalizePhoneNumber(cleanPhone).isEmpty()) {
-            validationError = true
-        } else {
-            validationError = false
-            onSave(
-                ContactDraft(
-                    contactId = initialDraft.contactId,
-                    name = cleanName,
-                    phone = cleanPhone,
-                    phoneType = phoneType,
-                    email = email.trim(),
-                    note = note.trim(),
-                    pinToHome = pinToHome,
-                    accountName = selectedAccount.accountName,
-                    accountType = selectedAccount.accountType
+        if (!isSaving) {
+            val cleanName = ContactsRepository.sanitizeName(name)
+            val cleanPhone = ContactsRepository.sanitizePhone(phone)
+            if (cleanName.isEmpty() && SpeedDialRepository.normalizePhoneNumber(cleanPhone).isEmpty()) {
+                validationError = true
+            } else {
+                validationError = false
+                onSave(
+                    ContactDraft(
+                        contactId = initialDraft.contactId,
+                        name = cleanName,
+                        phone = cleanPhone,
+                        phoneType = phoneType,
+                        email = email.trim(),
+                        emailType = initialDraft.emailType,
+                        note = note.trim(),
+                        pinToHome = pinToHome,
+                        accountName = selectedAccount.accountName,
+                        accountType = selectedAccount.accountType
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -2004,13 +2090,7 @@ private fun ContactEditorView(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val types = listOf(
-                        ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE to R.string.contacts_phone_mobile,
-                        ContactsContract.CommonDataKinds.Phone.TYPE_HOME to R.string.contacts_phone_home,
-                        ContactsContract.CommonDataKinds.Phone.TYPE_WORK to R.string.contacts_phone_work,
-                        ContactsContract.CommonDataKinds.Phone.TYPE_OTHER to R.string.contacts_phone_other
-                    )
-                    types.forEach { (typeValue, labelRes) ->
+                    CONTACT_PHONE_TYPE_OPTIONS.forEach { (typeValue, labelRes) ->
                         MonoOutlineButton(
                             label = stringResource(id = labelRes),
                             inverted = phoneType == typeValue,
@@ -2084,7 +2164,8 @@ private fun ContactEditorView(
                             inverted = isSelected,
                             onClick = {
                                 userPickedAccount = true
-                                selectedAccount = account
+                                selectedAccountName = account.accountName
+                                selectedAccountType = account.accountType
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -2092,7 +2173,7 @@ private fun ContactEditorView(
                 }
             }
 
-            if (!isEditing && phone.isNotBlank()) {
+            if (!isEditing && SpeedDialRepository.normalizePhoneNumber(phone).isNotEmpty()) {
                 MonoOutlineButton(
                     label = if (pinToHome) {
                         "✓ ${stringResource(id = R.string.contacts_pin_after_save)}"
@@ -2127,7 +2208,9 @@ private fun ContactsPermissionEmptyState(
     modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = modifier.padding(vertical = 28.dp),
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 28.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.Start
     ) {
@@ -2200,7 +2283,7 @@ private fun SquareBackButton(
 ) {
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(44.dp)
             .border(1.dp, MaterialTheme.colorScheme.onBackground, RoundedCornerShape(0.dp))
             .semantics { contentDescription = contentDesc }
             .clickable(role = Role.Button, onClick = onClick),
@@ -2221,11 +2304,11 @@ private fun ContactSquareIconButton(
 ) {
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(44.dp)
             .border(1.dp, MaterialTheme.colorScheme.onBackground, RoundedCornerShape(0.dp))
             .semantics { contentDescription = contentDesc }
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(8.dp),
+            .padding(10.dp),
         contentAlignment = Alignment.Center
     ) {
         Image(
@@ -2291,7 +2374,7 @@ private fun MonoOutlineButton(
 ) {
     Box(
         modifier = modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .border(1.dp, MaterialTheme.colorScheme.onBackground, RoundedCornerShape(0.dp))
             .background(if (inverted) MaterialTheme.colorScheme.onBackground else Color.Transparent)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)

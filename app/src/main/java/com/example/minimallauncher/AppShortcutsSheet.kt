@@ -367,10 +367,9 @@ fun AppShortcutsSheet(
                     onRenameApp(renameDraft)
                     showRenameForm = false
                 }
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
                         value = renameDraft,
@@ -397,24 +396,31 @@ fun AppShortcutsSheet(
                             imeAction = ImeAction.Done
                         ),
                         keyboardActions = KeyboardActions(onDone = { saveRename() }),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    if (customLabel != null || renameDraft.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (customLabel != null || renameDraft.isNotBlank()) {
+                            ShortcutPillButton(
+                                label = stringResource(id = R.string.action_clear),
+                                selected = false,
+                                onClick = {
+                                    renameDraft = ""
+                                    onRenameApp("")
+                                    showRenameForm = false
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                         ShortcutPillButton(
-                            label = stringResource(id = R.string.action_clear),
-                            selected = false,
-                            onClick = {
-                                renameDraft = ""
-                                onRenameApp("")
-                                showRenameForm = false
-                            }
+                            label = stringResource(id = R.string.action_done),
+                            selected = true,
+                            onClick = saveRename,
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    ShortcutPillButton(
-                        label = stringResource(id = R.string.action_done),
-                        selected = true,
-                        onClick = saveRename
-                    )
                 }
             }
         }
@@ -475,7 +481,7 @@ private fun ShortcutPillButton(
 ) {
     Box(
         modifier = modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .border(1.dp, MaterialTheme.colorScheme.onBackground, RoundedCornerShape(0.dp))
             .background(
                 if (selected) MaterialTheme.colorScheme.onBackground else Color.Transparent

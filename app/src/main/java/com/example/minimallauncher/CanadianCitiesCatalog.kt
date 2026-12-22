@@ -18,17 +18,19 @@ data class WeatherLocation(
     val longitude: Double,
     val isCurrentLocation: Boolean = false
 ) {
-    val cacheKey: String
-        get() = when {
-            isCurrentLocation -> "current"
-            !id.isNullOrBlank() -> id.lowercase(Locale.US).replace(Regex("[^a-z0-9_-]"), "_")
-            else -> "${name.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "_")}_${province.lowercase(Locale.US)}"
-        }
+    val cacheKey: String = when {
+        isCurrentLocation -> "current"
+        !id.isNullOrBlank() -> id.lowercase(Locale.US).replace(CACHE_KEY_ID_REGEX, "_")
+        else -> "${name.lowercase(Locale.US).replace(CACHE_KEY_NAME_REGEX, "_")}_${province.lowercase(Locale.US)}"
+    }
 
     val displaySubtitle: String
         get() = if (isCurrentLocation) "Current Location" else province
 
     companion object {
+        private val CACHE_KEY_ID_REGEX = Regex("[^a-z0-9_-]")
+        private val CACHE_KEY_NAME_REGEX = Regex("[^a-z0-9]")
+
         val CURRENT_LOCATION = WeatherLocation(
             id = null,
             name = "Current Location",
@@ -116,20 +118,35 @@ object CanadianCitiesCatalog {
         return if (prefix in PROVINCE_NAMES) prefix else ""
     }
 
+    private data class IndexedCity(
+        val location: WeatherLocation,
+        val normalizedName: String,
+        val provinceLower: String,
+        val fullProvince: String
+    )
+
+    private val INDEXED_CITIES: List<IndexedCity> by lazy {
+        CITIES.map { city ->
+            IndexedCity(
+                location = city,
+                normalizedName = normalizeForSearch(city.name),
+                provinceLower = city.province.lowercase(Locale.US),
+                fullProvince = PROVINCE_NAMES[city.province].orEmpty()
+            )
+        }
+    }
+
     fun searchOffline(query: String): List<WeatherLocation> {
         val normalized = normalizeForSearch(query)
         if (normalized.isEmpty()) return CITIES
-        return CITIES.filter { city ->
-            val cityNorm = normalizeForSearch(city.name)
-            val provNorm = city.province.lowercase(Locale.US)
-            val fullProv = PROVINCE_NAMES[city.province].orEmpty()
-            cityNorm.contains(normalized) ||
-                provNorm == normalized ||
-                fullProv.contains(normalized)
+        return INDEXED_CITIES.filter { entry ->
+            entry.normalizedName.contains(normalized) ||
+                entry.provinceLower == normalized ||
+                entry.fullProvince.contains(normalized)
         }.sortedWith(
-            compareByDescending<WeatherLocation> { normalizeForSearch(it.name).startsWith(normalized) }
-                .thenBy { it.name.lowercase(Locale.US) }
-        )
+            compareByDescending<IndexedCity> { it.normalizedName.startsWith(normalized) }
+                .thenBy { it.normalizedName }
+        ).map { it.location }
     }
 
     internal fun normalizeForSearch(input: String): String {
