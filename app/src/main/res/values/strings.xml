@@ -140,4 +140,25 @@
     <string name="shortcut_move_to_top">↑ Top</string>
     <string name="shortcut_rename">Rename</string>
     <string name="shortcut_hide_from_home">Hide</string>
+    <string name="shortcut_open_system_calculator">Open System Calculator</string>
+    <string name="calc_back">Back to Home</string>
+    <string name="calc_history">History</string>
+    <string name="calc_history_count">History (%1$d)</string>
+    <string name="calc_keypad">Keypad</string>
+    <string name="calc_history_empty">No calculations yet</string>
+    <string name="calc_clear_history">Clear History</string>
+    <string name="calc_copied">Copied</string>
+    <string name="calc_copy_result">Copy result</string>
+    <string name="calc_error_divide_zero">Can\'t divide by 0</string>
+    <string name="calc_error_overflow">Number too large</string>
+    <string name="calc_key_clear">Clear</string>
+    <string name="calc_key_sign">Toggle sign</string>
+    <string name="calc_key_percent">Percent</string>
+    <string name="calc_key_divide">Divide</string>
+    <string name="calc_key_multiply">Multiply</string>
+    <string name="calc_key_subtract">Subtract</string>
+    <string name="calc_key_add">Add</string>
+    <string name="calc_key_decimal">Decimal point</string>
+    <string name="calc_key_backspace">Backspace</string>
+    <string name="calc_key_equals">Equals</string>
 </resources>

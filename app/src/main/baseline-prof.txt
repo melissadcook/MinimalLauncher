@@ -12,9 +12,12 @@ HSPLcom/example/minimallauncher/SpeedDialRepository;->**(**)**
 HSPLcom/example/minimallauncher/SpeedDialLauncher;->**(**)**
 HSPLcom/example/minimallauncher/WeatherRepository;->**(**)**
 HSPLcom/example/minimallauncher/DefaultHomeManager;->**(**)**
+HSPLcom/example/minimallauncher/CalculatorEngine;->**(**)**
+HSPLcom/example/minimallauncher/MinimalCalculatorScreenKt;->**(**)**
 Lcom/example/minimallauncher/MainActivity;
 Lcom/example/minimallauncher/LauncherSettings;
 Lcom/example/minimallauncher/LauncherApp;
 Lcom/example/minimallauncher/SpeedDialContact;
 Lcom/example/minimallauncher/WeatherSnapshot;
 Lcom/example/minimallauncher/BoundsRef;
+Lcom/example/minimallauncher/CalculatorState;

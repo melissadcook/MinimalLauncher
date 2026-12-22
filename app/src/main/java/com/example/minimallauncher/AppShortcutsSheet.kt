@@ -59,6 +59,7 @@ fun AppShortcutsSheet(
     flashlightOn: Boolean,
     onDismiss: () -> Unit,
     onOpenApp: () -> Unit,
+    onOpenSystemCalculator: () -> Unit = {},
     onNewMessage: () -> Unit,
     onOpenKeypad: () -> Unit,
     onNewContact: () -> Unit,
@@ -243,6 +244,10 @@ fun AppShortcutsSheet(
                     ShortcutActionRow(
                         title = stringResource(id = R.string.shortcut_open_app, defaultLabel),
                         onClick = onOpenApp
+                    )
+                    ShortcutActionRow(
+                        title = stringResource(id = R.string.shortcut_open_system_calculator),
+                        onClick = onOpenSystemCalculator
                     )
                 }
 

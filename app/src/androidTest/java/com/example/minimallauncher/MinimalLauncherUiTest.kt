@@ -249,4 +249,51 @@ class MinimalLauncherUiTest {
         assertTrue(flashlightClicked)
         assertTrue(moveToTopClicked)
     }
+
+    @Test
+    fun minimalCalculatorCalculatesHistoryAndHandlesDivideByZero() {
+        var closed = false
+        var state by mutableStateOf(CalculatorState())
+
+        composeRule.setContent {
+            MinimalLauncherTheme(darkTheme = true) {
+                MinimalCalculatorScreen(
+                    state = state,
+                    onStateChange = { state = it },
+                    hapticFeedback = false,
+                    reducedMotion = true,
+                    onClose = { closed = true }
+                )
+            }
+        }
+
+        // Compute 12 + 8 = 20 and verify live preview
+        composeRule.onNodeWithContentDescription("1").performClick()
+        composeRule.onNodeWithContentDescription("2").performClick()
+        composeRule.onNodeWithContentDescription("Add").performClick()
+        composeRule.onNodeWithContentDescription("8").performClick()
+        composeRule.onNodeWithText("= 20").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Equals").performClick()
+        composeRule.onNodeWithText("12 + 8 =").assertIsDisplayed()
+        composeRule.onNodeWithText("20").assertIsDisplayed()
+
+        // Open History and verify saved entry
+        composeRule.onNodeWithText("History (1)").performClick()
+        composeRule.onNodeWithText("12 + 8").assertIsDisplayed()
+        composeRule.onNodeWithText("= 20").assertIsDisplayed()
+
+        // Recall from history closes panel and populates display
+        composeRule.onNodeWithText("= 20").performClick()
+
+        // Divide by zero shows clear error without crashing
+        composeRule.onNodeWithContentDescription("Divide").performClick()
+        composeRule.onNodeWithContentDescription("0").performClick()
+        composeRule.onNodeWithContentDescription("Equals").performClick()
+        composeRule.onNodeWithText("Can't divide by 0").assertIsDisplayed()
+
+        // Back button closes calculator
+        composeRule.onNodeWithContentDescription("Back to Home").performClick()
+        assertTrue(closed)
+    }
 }

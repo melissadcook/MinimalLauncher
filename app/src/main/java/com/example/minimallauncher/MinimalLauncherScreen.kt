@@ -203,6 +203,10 @@ fun MinimalLauncherScreen(
         SpeedDialMode.entries.firstOrNull { it.name == raw }
     }
     var showCustomizationSheet by rememberSaveable { mutableStateOf(false) }
+    var showCalculator by rememberSaveable { mutableStateOf(false) }
+    var calculatorState by rememberSaveable(stateSaver = CalculatorStateSaver) {
+        mutableStateOf(CalculatorState())
+    }
 
     val effectiveDarkTheme = settings.resolveDarkTheme(isSystemInDarkTheme())
     val effectiveReducedMotion = settings.reducedMotion || systemReducedMotion
@@ -255,14 +259,18 @@ fun MinimalLauncherScreen(
         { app, bounds ->
             if (canLaunchNow()) {
                 triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                launchingApp = app
-                val launched = onLaunchApp(app, buildClipRevealOptions(view, bounds))
-                if (!launched) {
-                    launchingApp = null
-                    shakeCounter += 1
-                    shakeEvent = app to shakeCounter
-                    val appLabel = resources.getString(app.labelRes)
-                    showSnackbar(resources.getString(R.string.app_not_available, appLabel))
+                if (app == LauncherApp.CALCULATOR) {
+                    showCalculator = true
+                } else {
+                    launchingApp = app
+                    val launched = onLaunchApp(app, buildClipRevealOptions(view, bounds))
+                    if (!launched) {
+                        launchingApp = null
+                        shakeCounter += 1
+                        shakeEvent = app to shakeCounter
+                        val appLabel = resources.getString(app.labelRes)
+                        showSnackbar(resources.getString(R.string.app_not_available, appLabel))
+                    }
                 }
             }
         }
@@ -463,6 +471,7 @@ fun MinimalLauncherScreen(
 
     LaunchedEffect(homePressSignal) {
         if (homePressSignal > 0) {
+            showCalculator = false
             speedDialSheetModeName = null
             shortcutSheetAppName = null
             showCustomizationSheet = false
@@ -676,68 +685,82 @@ fun MinimalLauncherScreen(
     }
 
     val effectiveEntranceTrigger = if (effectiveReducedMotion) 0 else entranceTrigger
+    val isHomeActive = isScreenResumed && !showCalculator
 
-    MinimalLauncherContent(
-        timeText = "",
-        dateText = "",
-        clockSlot = { slotModifier, progressProvider ->
-            LiveClockHeaderSlot(
-                settings = settings,
+    Box(modifier = modifier.fillMaxSize()) {
+        MinimalLauncherContent(
+            timeText = "",
+            dateText = "",
+            clockSlot = { slotModifier, progressProvider ->
+                LiveClockHeaderSlot(
+                    settings = settings,
+                    reducedMotion = effectiveReducedMotion,
+                    isResumed = isHomeActive,
+                    entranceProgressProvider = progressProvider,
+                    onClick = onClockClick,
+                    onLongClick = onOpenCustomize,
+                    modifier = slotModifier
+                )
+            },
+            batterySlot = if (settings.showBatteryIndicator) {
+                { LiveBatteryReadout() }
+            } else {
+                null
+            },
+            clockSize = settings.clockSize,
+            reducedMotion = effectiveReducedMotion,
+            animateLiveIndicators = isHomeActive,
+            apps = visibleApps,
+            formatAppLabel = formatAppLabel,
+            iconStyle = settings.iconStyle,
+            appLayout = settings.appLayout,
+            appAlignment = settings.appAlignment,
+            rowSpacing = settings.rowSpacing,
+            showDividers = settings.showDividers,
+            showRowArrows = settings.showRowArrows,
+            showFlashlight = settings.showFlashlightButton && flashlightState.isAvailable,
+            flashlightOn = flashlightState.isOn,
+            onToggleFlashlight = toggleFlashlight,
+            isDefaultHome = isDefaultHome,
+            onRequestDefaultHome = onManualDefaultHome,
+            snackbarHostState = snackbarHostState,
+            scrollState = scrollState,
+            entranceTrigger = effectiveEntranceTrigger,
+            launchingApp = launchingApp,
+            shakeEvent = shakeEvent,
+            weatherState = if (settings.showWeatherWidget) weatherState else null,
+            formatTemperature = formatTemperature,
+            onWeatherWidgetClick = onWeatherWidgetClick,
+            onWeatherWidgetLongClick = onWeatherWidgetLongClick,
+            onAppLongClick = onAppLongClick,
+            onOpenCustomize = onOpenCustomize,
+            swipeLeftAction = settings.swipeLeftAction,
+            swipeRightAction = settings.swipeRightAction,
+            onSwipeThresholdCrossed = onSwipeThresholdCrossed,
+            onSwipeLeft = onSwipeLeft,
+            onSwipeRight = onSwipeRight,
+            showContactsWidget = settings.showContactsWidget,
+            maxWidgetContacts = settings.maxWidgetContacts,
+            contacts = speedDialContacts,
+            onCallContact = callContact,
+            onMessageContact = messageContact,
+            onManageContacts = onManageContacts,
+            onAppClick = {},
+            onAppClickWithBounds = launchAppAction,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        if (showCalculator) {
+            MinimalCalculatorScreen(
+                state = calculatorState,
+                onStateChange = { calculatorState = it },
+                hapticFeedback = settings.hapticFeedback,
                 reducedMotion = effectiveReducedMotion,
-                isResumed = isScreenResumed,
-                entranceProgressProvider = progressProvider,
-                onClick = onClockClick,
-                onLongClick = onOpenCustomize,
-                modifier = slotModifier
+                onClose = { showCalculator = false },
+                modifier = Modifier.fillMaxSize()
             )
-        },
-        batterySlot = if (settings.showBatteryIndicator) {
-            { LiveBatteryReadout() }
-        } else {
-            null
-        },
-        clockSize = settings.clockSize,
-        reducedMotion = effectiveReducedMotion,
-        animateLiveIndicators = isScreenResumed,
-        apps = visibleApps,
-        formatAppLabel = formatAppLabel,
-        iconStyle = settings.iconStyle,
-        appLayout = settings.appLayout,
-        appAlignment = settings.appAlignment,
-        rowSpacing = settings.rowSpacing,
-        showDividers = settings.showDividers,
-        showRowArrows = settings.showRowArrows,
-        showFlashlight = settings.showFlashlightButton && flashlightState.isAvailable,
-        flashlightOn = flashlightState.isOn,
-        onToggleFlashlight = toggleFlashlight,
-        isDefaultHome = isDefaultHome,
-        onRequestDefaultHome = onManualDefaultHome,
-        snackbarHostState = snackbarHostState,
-        scrollState = scrollState,
-        entranceTrigger = effectiveEntranceTrigger,
-        launchingApp = launchingApp,
-        shakeEvent = shakeEvent,
-        weatherState = if (settings.showWeatherWidget) weatherState else null,
-        formatTemperature = formatTemperature,
-        onWeatherWidgetClick = onWeatherWidgetClick,
-        onWeatherWidgetLongClick = onWeatherWidgetLongClick,
-        onAppLongClick = onAppLongClick,
-        onOpenCustomize = onOpenCustomize,
-        swipeLeftAction = settings.swipeLeftAction,
-        swipeRightAction = settings.swipeRightAction,
-        onSwipeThresholdCrossed = onSwipeThresholdCrossed,
-        onSwipeLeft = onSwipeLeft,
-        onSwipeRight = onSwipeRight,
-        showContactsWidget = settings.showContactsWidget,
-        maxWidgetContacts = settings.maxWidgetContacts,
-        contacts = speedDialContacts,
-        onCallContact = callContact,
-        onMessageContact = messageContact,
-        onManageContacts = onManageContacts,
-        onAppClick = {},
-        onAppClickWithBounds = launchAppAction,
-        modifier = modifier
-    )
+        }
+    }
 
     val activeShortcutApp = shortcutSheetApp
     if (activeShortcutApp != null) {
@@ -762,6 +785,11 @@ fun MinimalLauncherScreen(
             onOpenApp = {
                 shortcutSheetAppName = null
                 launchAppAction(activeShortcutApp, null)
+            },
+            onOpenSystemCalculator = {
+                runShortcutLaunch(LauncherApp.CALCULATOR) {
+                    onLaunchApp(LauncherApp.CALCULATOR, null)
+                }
             },
             onNewMessage = {
                 runShortcutLaunch(LauncherApp.TEXT_MESSAGES) {
