@@ -395,4 +395,120 @@ class MinimalLauncherUiTest {
         composeRule.onNodeWithContentDescription("Back to Home").performClick()
         assertTrue(closed)
     }
+
+    @Test
+    fun minimalWeatherDisplaysForecastExpandsAlertAndSwitchesCity() {
+        val sampleReport = WeatherDetailReport(
+            snapshot = WeatherSnapshot(
+                temperatureC = -5,
+                condition = "Drifting Snow",
+                locationName = "Regina",
+                conditionType = WeatherConditionType.SNOW,
+                fetchedAtMillis = System.currentTimeMillis(),
+                activeAlertCount = 1,
+                stationId = "sk-32"
+            ),
+            stationId = "sk-32",
+            stationName = "Regina Int'l Airport",
+            provinceCode = "SK",
+            feelsLikeC = -14,
+            feelsLikeLabel = "Wind Chill",
+            windSpeedKmh = 42,
+            windGustKmh = 55,
+            windDirection = "ESE",
+            humidityPercent = 85,
+            dewpointC = -7.0,
+            pressureKpa = 99.8,
+            pressureTendency = "Falling",
+            alerts = listOf(
+                WeatherAlert(
+                    title = "ORANGE WARNING - WINTER STORM",
+                    type = "warning",
+                    detailText = "Heavy snow and blowing snow today.",
+                    impact = "High"
+                )
+            ),
+            hourly = listOf(
+                HourlyForecastItem(
+                    timestampIso = "2026-12-22T04:00:00Z",
+                    temperatureC = -5,
+                    condition = "Snow",
+                    conditionType = WeatherConditionType.SNOW,
+                    precipChancePercent = 100
+                )
+            ),
+            periods = listOf(
+                ForecastPeriod(
+                    name = "Tonight",
+                    shortSummary = "Periods of snow",
+                    fullSummary = "Periods of snow. Amount 2 to 4 cm. Low minus 10.",
+                    conditionType = WeatherConditionType.SNOW,
+                    temperatureC = -10,
+                    isHigh = false
+                )
+            ),
+            aqhi = AqhiReading(value = 2.1, locationName = "Regina")
+        )
+
+        var tempUnit by mutableStateOf(TempUnit.CELSIUS)
+        var showPicker by mutableStateOf(false)
+        var query by mutableStateOf("")
+        var selectedLocation by mutableStateOf<WeatherLocation>(WeatherLocation.CURRENT_LOCATION)
+        var closed = false
+
+        composeRule.setContent {
+            MinimalLauncherTheme(darkTheme = true) {
+                MinimalWeatherContent(
+                    detailState = WeatherDetailUiState.Ready(sampleReport),
+                    activeLocation = selectedLocation,
+                    savedCities = emptyList(),
+                    searchResults = CanadianCitiesCatalog.searchOffline(query),
+                    searchQuery = query,
+                    isSearchingOnline = false,
+                    showLocationPicker = showPicker,
+                    hasLocationPermission = false,
+                    tempUnit = tempUnit,
+                    use24Hour = false,
+                    hapticFeedback = false,
+                    reducedMotion = true,
+                    onToggleTempUnit = {
+                        tempUnit = if (tempUnit == TempUnit.CELSIUS) TempUnit.FAHRENHEIT else TempUnit.CELSIUS
+                    },
+                    onOpenLocationPicker = { showPicker = true },
+                    onCloseLocationPicker = { showPicker = false },
+                    onSearchQueryChange = { query = it },
+                    onSelectLocation = {
+                        selectedLocation = it
+                        showPicker = false
+                    },
+                    onClose = { closed = true }
+                )
+            }
+        }
+
+        // Verify current weather hero, AQHI badge, and alert banner
+        composeRule.onNodeWithText("Regina").assertIsDisplayed()
+        composeRule.onNodeWithText("Drifting Snow").assertIsDisplayed()
+        composeRule.onNodeWithText("AQHI 2 · Low").assertIsDisplayed()
+        composeRule.onNodeWithText("ORANGE WARNING - WINTER STORM").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Heavy snow and blowing snow today.").assertIsDisplayed()
+
+        // Expand forecast period to reveal full ECCC meteorologist summary
+        composeRule.onNodeWithText("Tonight").performScrollTo().performClick()
+        composeRule.onNodeWithText("Periods of snow. Amount 2 to 4 cm. Low minus 10.").assertIsDisplayed()
+
+        // Toggle °C -> °F
+        composeRule.onNodeWithText("°C").performClick()
+        composeRule.onNodeWithText("°F").assertIsDisplayed()
+
+        // Open location picker, search Saskatoon, and select it
+        composeRule.onNodeWithText("Regina").performClick()
+        composeRule.onNodeWithText("Search any Canadian city…").performTextInput("saskat")
+        composeRule.onNodeWithText("Saskatoon").assertIsDisplayed().performClick()
+        assertEquals("sk-40", selectedLocation.id)
+
+        // Back closes weather screen
+        composeRule.onNodeWithContentDescription("Back to Home").performClick()
+        assertTrue(closed)
+    }
 }

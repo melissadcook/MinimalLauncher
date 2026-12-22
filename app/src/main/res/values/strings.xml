@@ -142,6 +142,7 @@
     <string name="shortcut_hide_from_home">Hide</string>
     <string name="shortcut_open_system_calculator">Open System Calculator</string>
     <string name="shortcut_open_system_contacts">Open System Contacts</string>
+    <string name="shortcut_open_system_weather">Open System Weather</string>
     <string name="calc_back">Back to Home</string>
     <string name="calc_history">History</string>
     <string name="calc_history_count">History (%1$d)</string>
@@ -214,4 +215,29 @@
     <string name="contacts_name_required">Enter a name or phone number</string>
     <string name="contacts_open_in_system">Open in System</string>
     <string name="contacts_write_permission_fallback">Opening system Contacts…</string>
+    <string name="weather_locations_title">Locations</string>
+    <string name="weather_current_location">Current Location</string>
+    <string name="weather_current_location_province">Current · %1$s</string>
+    <string name="weather_refresh_desc">Refresh weather</string>
+    <string name="weather_section_hourly">Next 24 Hours</string>
+    <string name="weather_section_forecast">7-Day Forecast</string>
+    <string name="weather_section_conditions">Conditions</string>
+    <string name="weather_alert_until">In effect until %1$s</string>
+    <string name="weather_alert_no_details">Tap refresh for full Environment Canada alert bulletin.</string>
+    <string name="weather_switch_city">Cities</string>
+    <string name="weather_open_external">Open External Weather App</string>
+    <string name="weather_search_city_hint">Search any Canadian city…</string>
+    <string name="weather_gps_active">Automatic GPS location</string>
+    <string name="weather_timezone_fallback">Using time zone city</string>
+    <string name="weather_allow_gps">Use GPS</string>
+    <string name="weather_saved_cities">Saved Cities</string>
+    <string name="weather_canadian_cities">Canadian Cities</string>
+    <string name="weather_search_results">Matching Cities</string>
+    <string name="weather_searching_eccc">Searching ECCC…</string>
+    <string name="weather_no_matching_cities">No matching Canadian cities</string>
+    <string name="weather_remove_city">Remove %1$s</string>
+    <string name="weather_fetching_eccc">Fetching forecast…</string>
+    <string name="weather_unavailable_title">Weather Unavailable</string>
+    <string name="weather_unavailable_body">Could not reach Environment Canada. Check your internet connection or pick another Canadian city.</string>
+    <string name="weather_retry">Try Again</string>
 </resources>

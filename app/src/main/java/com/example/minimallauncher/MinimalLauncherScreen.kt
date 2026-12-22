@@ -1,6 +1,5 @@
 package com.example.minimallauncher
 
-import android.Manifest
 import android.app.Activity
 import android.app.ActivityOptions
 import android.content.ActivityNotFoundException
@@ -18,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.ContactsContract
+import android.text.format.DateFormat
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -194,7 +194,6 @@ fun MinimalLauncherScreen(
                 ?: WeatherUiState.Loading
         )
     }
-    var hasPromptedLocation by rememberSaveable { mutableStateOf(false) }
     var speedDialContacts by remember {
         mutableStateOf(SpeedDialRepository.load(context))
     }
@@ -209,6 +208,7 @@ fun MinimalLauncherScreen(
     }
     var showContacts by rememberSaveable { mutableStateOf(false) }
     var contactsStartInNew by rememberSaveable { mutableStateOf(false) }
+    var showWeather by rememberSaveable { mutableStateOf(false) }
 
     val effectiveDarkTheme = settings.resolveDarkTheme(isSystemInDarkTheme())
     val effectiveReducedMotion = settings.reducedMotion || systemReducedMotion
@@ -217,7 +217,6 @@ fun MinimalLauncherScreen(
     val currentWeatherState by rememberUpdatedState(weatherState)
     val currentLastFetchFailed by rememberUpdatedState(lastFetchFailed)
     val currentShowWeather by rememberUpdatedState(settings.showWeatherWidget)
-    val currentHasPromptedLocation by rememberUpdatedState(hasPromptedLocation)
 
     val canLaunchNow: () -> Boolean = remember {
         {
@@ -265,12 +264,20 @@ fun MinimalLauncherScreen(
                     LauncherApp.CALCULATOR -> {
                         showContacts = false
                         contactsStartInNew = false
+                        showWeather = false
                         showCalculator = true
                     }
                     LauncherApp.CONTACTS -> {
                         showCalculator = false
+                        showWeather = false
                         contactsStartInNew = false
                         showContacts = true
+                    }
+                    LauncherApp.WEATHER -> {
+                        showCalculator = false
+                        showContacts = false
+                        contactsStartInNew = false
+                        showWeather = true
                     }
                     else -> {
                         launchingApp = app
@@ -382,14 +389,6 @@ fun MinimalLauncherScreen(
         SpeedDialRepository.save(context, updated)
     }
 
-    val locationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            requestForceWeatherRefresh()
-        }
-    }
-
     val homeRoleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -463,27 +462,15 @@ fun MinimalLauncherScreen(
         }
     }
     val onWeatherWidgetClick: (Rect?) -> Unit = remember(
-        context,
-        view,
-        locationPermissionLauncher,
-        onLaunchApp,
-        triggerHaptic,
-        requestForceWeatherRefresh
+        triggerHaptic
     ) {
-        { bounds ->
-            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-            if (!WeatherRepository.hasLocationPermission(context) && !currentHasPromptedLocation) {
-                hasPromptedLocation = true
-                runCatching {
-                    locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-                }
-            } else if (currentWeatherState is WeatherUiState.Unavailable) {
-                requestForceWeatherRefresh()
-            } else if (canLaunchNow()) {
-                val launched = onLaunchApp(LauncherApp.WEATHER, buildClipRevealOptions(view, bounds))
-                if (!launched) {
-                    requestForceWeatherRefresh()
-                }
+        { _ ->
+            if (canLaunchNow()) {
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                showCalculator = false
+                showContacts = false
+                contactsStartInNew = false
+                showWeather = true
             }
         }
     }
@@ -522,6 +509,7 @@ fun MinimalLauncherScreen(
             showCalculator = false
             showContacts = false
             contactsStartInNew = false
+            showWeather = false
             speedDialSheetModeName = null
             shortcutSheetAppName = null
             showCustomizationSheet = false
@@ -735,7 +723,7 @@ fun MinimalLauncherScreen(
     }
 
     val effectiveEntranceTrigger = if (effectiveReducedMotion) 0 else entranceTrigger
-    val isHomeActive = isScreenResumed && !showCalculator && !showContacts
+    val isHomeActive = isScreenResumed && !showCalculator && !showContacts && !showWeather
 
     Box(modifier = modifier.fillMaxSize()) {
         MinimalLauncherContent(
@@ -839,6 +827,43 @@ fun MinimalLauncherScreen(
                 modifier = Modifier.fillMaxSize()
             )
         }
+
+        if (showWeather) {
+            val use24HourWeather = settings.resolve24HourFormat(DateFormat.is24HourFormat(context))
+            MinimalWeatherScreen(
+                tempUnit = settings.tempUnit,
+                use24Hour = use24HourWeather,
+                hapticFeedback = settings.hapticFeedback,
+                reducedMotion = effectiveReducedMotion,
+                onToggleTempUnit = {
+                    val nextUnit = if (settings.tempUnit == TempUnit.CELSIUS) {
+                        TempUnit.FAHRENHEIT
+                    } else {
+                        TempUnit.CELSIUS
+                    }
+                    onUpdateSettings(settings.copy(tempUnit = nextUnit))
+                },
+                onSnapshotUpdated = { snapshot ->
+                    lastFetchFailed = false
+                    lastFailedAtElapsedMs = 0L
+                    weatherState = WeatherUiState.Ready(snapshot, isRefreshing = false)
+                },
+                onOpenExternalWeather = {
+                    if (canLaunchNow()) {
+                        if (!onLaunchApp(LauncherApp.WEATHER, null)) {
+                            showSnackbar(
+                                resources.getString(
+                                    R.string.app_not_available,
+                                    resources.getString(R.string.app_weather)
+                                )
+                            )
+                        }
+                    }
+                },
+                onClose = { showWeather = false },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 
     val activeShortcutApp = shortcutSheetApp
@@ -873,6 +898,11 @@ fun MinimalLauncherScreen(
             onOpenSystemContacts = {
                 runShortcutLaunch(LauncherApp.CONTACTS) {
                     onLaunchApp(LauncherApp.CONTACTS, null)
+                }
+            },
+            onOpenSystemWeather = {
+                runShortcutLaunch(LauncherApp.WEATHER) {
+                    onLaunchApp(LauncherApp.WEATHER, null)
                 }
             },
             onNewMessage = {

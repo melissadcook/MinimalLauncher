@@ -61,6 +61,7 @@ fun AppShortcutsSheet(
     onOpenApp: () -> Unit,
     onOpenSystemCalculator: () -> Unit = {},
     onOpenSystemContacts: () -> Unit = {},
+    onOpenSystemWeather: () -> Unit = {},
     onNewMessage: () -> Unit,
     onOpenKeypad: () -> Unit,
     onNewContact: () -> Unit,
@@ -298,6 +299,10 @@ fun AppShortcutsSheet(
                 }
 
                 LauncherApp.WEATHER -> {
+                    ShortcutActionRow(
+                        title = stringResource(id = R.string.shortcut_open_app, defaultLabel),
+                        onClick = onOpenApp
+                    )
                     if (settings.showWeatherWidget) {
                         ShortcutActionRow(
                             title = stringResource(id = R.string.shortcut_refresh_weather),
@@ -315,8 +320,8 @@ fun AppShortcutsSheet(
                         onClick = onToggleTempUnit
                     )
                     ShortcutActionRow(
-                        title = stringResource(id = R.string.shortcut_open_app, defaultLabel),
-                        onClick = onOpenApp
+                        title = stringResource(id = R.string.shortcut_open_system_weather),
+                        onClick = onOpenSystemWeather
                     )
                 }
             }

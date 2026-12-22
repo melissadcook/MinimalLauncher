@@ -183,6 +183,22 @@ internal fun WeatherHeaderWidget(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if ((snapshot?.activeAlertCount ?: 0) > 0) {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .background(fgColor),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "!",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = bgColor,
+                        maxLines = 1
+                    )
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .size(30.dp)
