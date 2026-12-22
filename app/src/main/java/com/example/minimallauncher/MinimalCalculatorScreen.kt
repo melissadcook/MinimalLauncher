@@ -136,7 +136,8 @@ fun MinimalCalculatorScreen(
         }
     }
 
-    BackHandler(enabled = true) {
+    val isScreenActive = LocalScreenActive.current
+    BackHandler(enabled = isScreenActive) {
         triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
         if (showHistory) {
             showHistory = false
@@ -278,32 +279,38 @@ fun MinimalCalculatorScreen(
                         .fillMaxWidth()
                         .weight(0.65f)
                 ) { historyOpen ->
-                    if (historyOpen) {
-                        CalculatorHistoryPanel(
-                            history = state.history,
-                            onRecall = { entry ->
-                                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                                applyTransform { CalculatorEngine.recallFromHistory(it, entry) }
-                                showHistory = false
-                            },
-                            onClearHistory = {
-                                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                                applyTransform { CalculatorEngine.clearHistory(it) }
-                            }
-                        )
-                    } else {
-                        CalculatorKeypad(
-                            activeOperator = state.activeOperator,
-                            reducedMotion = reducedMotion,
-                            onDigit = onDigitClick,
-                            onDecimal = onDecimalClick,
-                            onOperator = onOperatorClick,
-                            onToggleSign = onToggleSignClick,
-                            onPercent = onPercentClick,
-                            onBackspace = onBackspaceClick,
-                            onClear = onClearClick,
-                            onEquals = onEqualsClick
-                        )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blockInputWhenInactive(historyOpen == showHistory)
+                    ) {
+                        if (historyOpen) {
+                            CalculatorHistoryPanel(
+                                history = state.history,
+                                onRecall = { entry ->
+                                    triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    applyTransform { CalculatorEngine.recallFromHistory(it, entry) }
+                                    showHistory = false
+                                },
+                                onClearHistory = {
+                                    triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    applyTransform { CalculatorEngine.clearHistory(it) }
+                                }
+                            )
+                        } else {
+                            CalculatorKeypad(
+                                activeOperator = state.activeOperator,
+                                reducedMotion = reducedMotion,
+                                onDigit = onDigitClick,
+                                onDecimal = onDecimalClick,
+                                onOperator = onOperatorClick,
+                                onToggleSign = onToggleSignClick,
+                                onPercent = onPercentClick,
+                                onBackspace = onBackspaceClick,
+                                onClear = onClearClick,
+                                onEquals = onEqualsClick
+                            )
+                        }
                     }
                 }
             }
@@ -429,10 +436,14 @@ private fun CalculatorDisplay(
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
 
-    // Damped horizontal recoil micro-shake on divide-by-zero / overflow error
+    // Damped horizontal recoil micro-shake on a new divide-by-zero / overflow error
+    // (skips initial composition so reopening Calculator on an existing error does not re-shake).
     val errorShakePx = remember { Animatable(0f) }
+    var lastObservedError by remember { mutableStateOf(state.error) }
     LaunchedEffect(state.error, reducedMotion) {
-        if (state.error != null && !reducedMotion) {
+        val prevError = lastObservedError
+        lastObservedError = state.error
+        if (state.error != null && state.error != prevError && !reducedMotion) {
             val stepsDp = floatArrayOf(-10f, 8f, -5f, 2f, 0f)
             for (dpVal in stepsDp) {
                 errorShakePx.animateTo(
@@ -445,9 +456,16 @@ private fun CalculatorDisplay(
         }
     }
 
-    // Weighted upward settle follow-through when '=' evaluates a result
+    // Weighted upward settle follow-through when '=' evaluates a new result
+    // (skips initial composition so reopening Calculator on an existing result stays still).
     val evalSettleY = remember { Animatable(0f) }
-    LaunchedEffect(state.justEvaluated, state.completedExpression, reducedMotion) {
+    var hasObservedInitialEval by remember { mutableStateOf(false) }
+    LaunchedEffect(state.justEvaluated, state.expressionDisplay, state.completedExpression, reducedMotion) {
+        if (!hasObservedInitialEval) {
+            hasObservedInitialEval = true
+            evalSettleY.snapTo(0f)
+            return@LaunchedEffect
+        }
         if (state.justEvaluated && state.error == null && !reducedMotion) {
             evalSettleY.snapTo(with(density) { 6.dp.toPx() })
             evalSettleY.animateTo(0f, animationSpec = MotionTokens.TactileSpring)

@@ -23,7 +23,6 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -809,7 +808,14 @@ fun MinimalLauncherScreen(
         animationSpec = if (effectiveReducedMotion) {
             tween(durationMillis = 0)
         } else {
-            tween(durationMillis = MotionTokens.OVERLAY_ENTER_MS, easing = MotionTokens.EmphasizedDecel)
+            tween(
+                durationMillis = if (hasActiveOverlay) {
+                    MotionTokens.OVERLAY_ENTER_MS
+                } else {
+                    MotionTokens.OVERLAY_EXIT_MS
+                },
+                easing = MotionTokens.EmphasizedDecel
+            )
         },
         label = "homeOverlayStaging"
     )
@@ -886,10 +892,9 @@ fun MinimalLauncherScreen(
                 .then(if (hasActiveOverlay) Modifier.clearAndSetSemantics {} else Modifier)
         )
 
-        AnimatedVisibility(
+        OverlayTransitionHost(
             visible = showCalculator,
-            enter = MotionTokens.overlayEnter(effectiveReducedMotion),
-            exit = MotionTokens.overlayExit(effectiveReducedMotion),
+            reducedMotion = effectiveReducedMotion,
             modifier = Modifier.fillMaxSize()
         ) {
             MinimalCalculatorScreen(
@@ -903,10 +908,9 @@ fun MinimalLauncherScreen(
             )
         }
 
-        AnimatedVisibility(
+        OverlayTransitionHost(
             visible = showContacts,
-            enter = MotionTokens.overlayEnter(effectiveReducedMotion),
-            exit = MotionTokens.overlayExit(effectiveReducedMotion),
+            reducedMotion = effectiveReducedMotion,
             modifier = Modifier.fillMaxSize()
         ) {
             MinimalContactsScreen(
@@ -937,10 +941,9 @@ fun MinimalLauncherScreen(
             )
         }
 
-        AnimatedVisibility(
+        OverlayTransitionHost(
             visible = showWeather,
-            enter = MotionTokens.overlayEnter(effectiveReducedMotion),
-            exit = MotionTokens.overlayExit(effectiveReducedMotion),
+            reducedMotion = effectiveReducedMotion,
             modifier = Modifier.fillMaxSize()
         ) {
             val use24HourWeather = settings.resolve24HourFormat(systemIs24Hour)
@@ -979,10 +982,9 @@ fun MinimalLauncherScreen(
             )
         }
 
-        AnimatedVisibility(
+        OverlayTransitionHost(
             visible = showCalendar,
-            enter = MotionTokens.overlayEnter(effectiveReducedMotion),
-            exit = MotionTokens.overlayExit(effectiveReducedMotion),
+            reducedMotion = effectiveReducedMotion,
             modifier = Modifier.fillMaxSize()
         ) {
             val use24HourCalendar = settings.resolve24HourFormat(systemIs24Hour)

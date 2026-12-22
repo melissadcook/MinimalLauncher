@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
@@ -296,7 +297,8 @@ fun MinimalCalendarScreen(
         }
     }
 
-    BackHandler(enabled = true) {
+    val isScreenActive = LocalScreenActive.current
+    BackHandler(enabled = isScreenActive) {
         if (isMutating) return@BackHandler
         triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
         when {
@@ -548,6 +550,8 @@ fun MinimalCalendarContent(
             modifier = modifier
                 .fillMaxSize()
                 .background(bgColor)
+                // Block stray touches/swipes on margins from leaking to Home underneath.
+                .pointerInput(Unit) {}
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
@@ -582,126 +586,132 @@ fun MinimalCalendarContent(
                 label = "CalendarScreenTransition",
                 modifier = Modifier.fillMaxSize()
             ) { mode ->
-                when (mode) {
-                    CalendarScreenMode.EDITOR -> {
-                        val draft = editorDraft ?: lastEditorDraft
-                        if (draft != null) {
-                            CalendarEventEditorView(
-                                draft = draft,
-                                today = today,
-                                writableCalendars = writableCalendars,
-                                preferredCalendarId = preferredCalendarId,
-                                use24Hour = use24Hour,
-                                isSaving = isMutating,
-                                onDraftChange = onDraftChange,
-                                onCancel = onDismissEditor,
-                                onSave = onSaveEvent,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blockInputWhenInactive(mode == screenMode)
+                ) {
+                    when (mode) {
+                        CalendarScreenMode.EDITOR -> {
+                            val draft = editorDraft ?: lastEditorDraft
+                            if (draft != null) {
+                                CalendarEventEditorView(
+                                    draft = draft,
+                                    today = today,
+                                    writableCalendars = writableCalendars,
+                                    preferredCalendarId = preferredCalendarId,
+                                    use24Hour = use24Hour,
+                                    isSaving = isMutating,
+                                    onDraftChange = onDraftChange,
+                                    onCancel = onDismissEditor,
+                                    onSave = onSaveEvent,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
-                    }
 
-                    CalendarScreenMode.DETAIL -> {
-                        val ev = selectedEvent ?: lastDetailEvent
-                        if (ev != null) {
-                            CalendarEventDetailView(
-                                event = ev,
-                                use24Hour = use24Hour,
-                                isDeleting = isMutating,
-                                onBack = onClearSelectedEvent,
-                                onEdit = { onStartEditEvent(ev) },
-                                onDelete = { onDeleteEvent(ev) },
-                                onOpenLocationInMaps = onOpenLocationInMaps,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                        CalendarScreenMode.DETAIL -> {
+                            val ev = selectedEvent ?: lastDetailEvent
+                            if (ev != null) {
+                                CalendarEventDetailView(
+                                    event = ev,
+                                    use24Hour = use24Hour,
+                                    isDeleting = isMutating,
+                                    onBack = onClearSelectedEvent,
+                                    onEdit = { onStartEditEvent(ev) },
+                                    onDelete = { onDeleteEvent(ev) },
+                                    onOpenLocationInMaps = onOpenLocationInMaps,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
-                    }
 
-                    CalendarScreenMode.MONTH -> {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            val showTodayButton =
-                                selectedDate != today || visibleMonth != YearMonth.from(today)
+                        CalendarScreenMode.MONTH -> {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                val showTodayButton =
+                                    selectedDate != today || visibleMonth != YearMonth.from(today)
 
-                            CalendarTopBar(
-                                title = stringResource(id = R.string.app_calendar),
-                                showTodayButton = hasReadPermission && showTodayButton,
-                                showNewButton = hasReadPermission,
-                                onBack = onClose,
-                                onJumpToToday = onJumpToToday,
-                                onNewEvent = { onStartNewEvent(selectedDate) }
-                            )
+                                CalendarTopBar(
+                                    title = stringResource(id = R.string.app_calendar),
+                                    showTodayButton = hasReadPermission && showTodayButton,
+                                    showNewButton = hasReadPermission,
+                                    onBack = onClose,
+                                    onJumpToToday = onJumpToToday,
+                                    onNewEvent = { onStartNewEvent(selectedDate) }
+                                )
 
-                            HorizontalDivider(thickness = 1.dp, color = outlineColor)
+                                HorizontalDivider(thickness = 1.dp, color = outlineColor)
 
-                            if (hasReadPermission && calendars.size > 1) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    CalendarFilterChip(
-                                        label = stringResource(id = R.string.calendar_filter_all),
-                                        selected = filterCalendarId == null,
-                                        onClick = { onSelectFilterCalendar(null) }
-                                    )
-                                    calendars.forEach { cal ->
+                                if (hasReadPermission && calendars.size > 1) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
                                         CalendarFilterChip(
-                                            label = cal.displayName,
-                                            selected = filterCalendarId == cal.id,
-                                            onClick = { onSelectFilterCalendar(cal.id) }
+                                            label = stringResource(id = R.string.calendar_filter_all),
+                                            selected = filterCalendarId == null,
+                                            onClick = { onSelectFilterCalendar(null) }
+                                        )
+                                        calendars.forEach { cal ->
+                                            CalendarFilterChip(
+                                                label = cal.displayName,
+                                                selected = filterCalendarId == cal.id,
+                                                onClick = { onSelectFilterCalendar(cal.id) }
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(thickness = 1.dp, color = outlineColor)
+                                }
+
+                                if (!noticeText.isNullOrBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(fgColor)
+                                            .padding(horizontal = 20.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = noticeText,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                            color = bgColor
                                         )
                                     }
                                 }
-                                HorizontalDivider(thickness = 1.dp, color = outlineColor)
-                            }
 
-                            if (!noticeText.isNullOrBlank()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(fgColor)
-                                        .padding(horizontal = 20.dp, vertical = 8.dp)
-                                ) {
-                                    Text(
-                                        text = noticeText,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                                        color = bgColor
+                                if (!hasReadPermission) {
+                                    CalendarPermissionView(
+                                        onGrant = onRequestPermission,
+                                        onOpenSettings = onOpenAppSettings,
+                                        onOpenSystemCalendar = onOpenSystemCalendar,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxWidth()
+                                    )
+                                } else {
+                                    CalendarMainBody(
+                                        today = today,
+                                        visibleMonth = visibleMonth,
+                                        selectedDate = selectedDate,
+                                        hasCalendars = calendars.isNotEmpty(),
+                                        filteredEvents = filteredEvents,
+                                        isLoading = isLoading,
+                                        use24Hour = use24Hour,
+                                        reducedMotion = reducedMotion,
+                                        onSelectDate = onSelectDate,
+                                        onChangeMonth = onChangeMonth,
+                                        onSelectEvent = onSelectEvent,
+                                        onStartNewEvent = onStartNewEvent,
+                                        onOpenSystemCalendar = onOpenSystemCalendar,
+                                        fgColor = fgColor,
+                                        bgColor = bgColor,
+                                        mutedColor = mutedColor,
+                                        outlineColor = outlineColor,
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
-                            }
-
-                            if (!hasReadPermission) {
-                                CalendarPermissionView(
-                                    onGrant = onRequestPermission,
-                                    onOpenSettings = onOpenAppSettings,
-                                    onOpenSystemCalendar = onOpenSystemCalendar,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                )
-                            } else {
-                                CalendarMainBody(
-                                    today = today,
-                                    visibleMonth = visibleMonth,
-                                    selectedDate = selectedDate,
-                                    hasCalendars = calendars.isNotEmpty(),
-                                    filteredEvents = filteredEvents,
-                                    isLoading = isLoading,
-                                    use24Hour = use24Hour,
-                                    reducedMotion = reducedMotion,
-                                    onSelectDate = onSelectDate,
-                                    onChangeMonth = onChangeMonth,
-                                    onSelectEvent = onSelectEvent,
-                                    onStartNewEvent = onStartNewEvent,
-                                    onOpenSystemCalendar = onOpenSystemCalendar,
-                                    fgColor = fgColor,
-                                    bgColor = bgColor,
-                                    mutedColor = mutedColor,
-                                    outlineColor = outlineColor,
-                                    modifier = Modifier.weight(1f)
-                                )
                             }
                         }
                     }
@@ -969,14 +979,21 @@ private fun CalendarMainBody(
                     label = "CalendarMonthGridSlide"
                 ) { month ->
                     val cells = remember(month) { CalendarRepository.buildMonthGridCells(month) }
-                    val monthEventsByDate = remember(filteredEvents, month) {
-                        CalendarRepository.eventsByDateMap(
-                            events = filteredEvents,
-                            rangeStart = month.atDay(1),
-                            rangeEndInclusive = month.atEndOfMonth()
-                        )
+                    val monthEventsByDate = remember(filteredEvents, month, visibleMonth, activeEventsByDate) {
+                        if (month == visibleMonth) {
+                            activeEventsByDate
+                        } else {
+                            CalendarRepository.eventsByDateMap(
+                                events = filteredEvents,
+                                rangeStart = month.atDay(1),
+                                rangeEndInclusive = month.atEndOfMonth()
+                            )
+                        }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(
+                        modifier = Modifier.blockInputWhenInactive(month == visibleMonth),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         cells.chunked(7).forEach { week ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

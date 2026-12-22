@@ -778,7 +778,8 @@ internal fun MinimalContactsContent(
         else -> ContactsScreenMode.LIST
     }
 
-    BackHandler(enabled = true) {
+    val isScreenActive = LocalScreenActive.current
+    BackHandler(enabled = isScreenActive) {
         triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
         when (screenMode) {
             ContactsScreenMode.EDITOR -> onDismissEditor()
@@ -842,8 +843,13 @@ internal fun MinimalContactsContent(
                     label = "ContactsScreenTransition",
                     modifier = Modifier.weight(1f)
                 ) { mode ->
-                    when (mode) {
-                        ContactsScreenMode.EDITOR -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blockInputWhenInactive(mode == screenMode)
+                    ) {
+                        when (mode) {
+                            ContactsScreenMode.EDITOR -> {
                             val draft = editorDraft ?: lastEditorDraft ?: ContactDraft()
                             ContactEditorView(
                                 initialDraft = draft,
@@ -973,6 +979,7 @@ internal fun MinimalContactsContent(
                             }
                         )
                     }
+                }
                 }
             }
         }

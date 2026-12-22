@@ -643,4 +643,92 @@ class MinimalLauncherUiTest {
         composeRule.onNodeWithContentDescription("Back to Home").performClick()
         assertTrue(closed)
     }
+
+    @Test
+    fun animatedTransitionsWithFullMotionRemainStableAndClearExitingSemantics() {
+        var showCalc by mutableStateOf(true)
+        var calcState by mutableStateOf(CalculatorState())
+        var visibleMonth by mutableStateOf(java.time.YearMonth.of(2026, 12))
+        var selectedDate by mutableStateOf(java.time.LocalDate.of(2026, 12, 21))
+        var showCalendar by mutableStateOf(false)
+
+        composeRule.setContent {
+            MinimalLauncherTheme(darkTheme = true) {
+                OverlayTransitionHost(
+                    visible = showCalc,
+                    reducedMotion = false
+                ) {
+                    MinimalCalculatorScreen(
+                        state = calcState,
+                        onStateChange = { calcState = it },
+                        onTransformState = { transform -> calcState = transform(calcState) },
+                        hapticFeedback = false,
+                        reducedMotion = false,
+                        onClose = { showCalc = false }
+                    )
+                }
+
+                OverlayTransitionHost(
+                    visible = showCalendar,
+                    reducedMotion = false
+                ) {
+                    MinimalCalendarContent(
+                        today = java.time.LocalDate.of(2026, 12, 21),
+                        visibleMonth = visibleMonth,
+                        selectedDate = selectedDate,
+                        calendars = emptyList(),
+                        events = emptyList(),
+                        filterCalendarId = null,
+                        selectedEvent = null,
+                        editorDraft = null,
+                        preferredCalendarId = null,
+                        hasReadPermission = true,
+                        isLoading = false,
+                        noticeText = null,
+                        use24Hour = false,
+                        reducedMotion = false,
+                        onSelectDate = { selectedDate = it },
+                        onChangeMonth = { visibleMonth = it },
+                        onClose = { showCalendar = false }
+                    )
+                }
+            }
+        }
+
+        // Trigger error recoil shake (5 ÷ 0 =) and equals settle (7 + 3 =), then history sheetRise
+        composeRule.onNodeWithContentDescription("5").performClick()
+        composeRule.onNodeWithContentDescription("Divide").performClick()
+        composeRule.onNodeWithContentDescription("0").performClick()
+        composeRule.onNodeWithContentDescription("Equals").performClick()
+        composeRule.onNodeWithText("Can't divide by 0").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Clear").performClick()
+        composeRule.onNodeWithContentDescription("7").performClick()
+        composeRule.onNodeWithContentDescription("Add").performClick()
+        composeRule.onNodeWithContentDescription("3").performClick()
+        composeRule.onNodeWithContentDescription("Equals").performClick()
+        composeRule.onNodeWithText("10").assertIsDisplayed()
+
+        composeRule.onNodeWithText("History (1)").performClick()
+        composeRule.onNodeWithText("Keypad").assertIsDisplayed().performClick()
+
+        // Close Calculator and open Calendar with full motion
+        composeRule.onNodeWithContentDescription("Back to Home").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Calculator").assertDoesNotExist()
+
+        composeRule.runOnIdle { showCalendar = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("December 2026").assertIsDisplayed()
+
+        // Step forward and back across months with directionalMonthSlide
+        composeRule.onNodeWithContentDescription("Next month").performClick()
+        composeRule.onNodeWithText("January 2027").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Previous month").performClick()
+        composeRule.onNodeWithText("December 2026").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Back to Home").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("December 2026").assertDoesNotExist()
+    }
 }

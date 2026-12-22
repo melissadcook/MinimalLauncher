@@ -82,6 +82,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -290,7 +291,8 @@ fun MinimalWeatherScreen(
         }
     }
 
-    BackHandler(enabled = true) {
+    val isScreenActive = LocalScreenActive.current
+    BackHandler(enabled = isScreenActive) {
         triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
         if (showLocationPicker) {
             showLocationPicker = false
@@ -482,6 +484,8 @@ fun MinimalWeatherContent(
             modifier = modifier
                 .fillMaxSize()
                 .background(bgColor)
+                // Block stray touches/swipes on margins from leaking to Home underneath.
+                .pointerInput(Unit) {}
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
@@ -514,56 +518,62 @@ fun MinimalWeatherContent(
                     .weight(1f)
                     .fillMaxWidth()
             ) { pickerOpen ->
-                if (pickerOpen) {
-                    WeatherLocationPickerView(
-                        activeLocation = activeLocation,
-                        savedCities = savedCities,
-                        searchResults = searchResults,
-                        searchQuery = searchQuery,
-                        isSearchingOnline = isSearchingOnline,
-                        hasLocationPermission = hasLocationPermission,
-                        onSearchQueryChange = onSearchQueryChange,
-                        onSelectLocation = onSelectLocation,
-                        onRemoveSavedCity = onRemoveSavedCity,
-                        onRequestLocationPermission = onRequestLocationPermission,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    when (detailState) {
-                        WeatherDetailUiState.Loading -> {
-                            WeatherLoadingPlaceholder(
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blockInputWhenInactive(pickerOpen == showLocationPicker)
+                ) {
+                    if (pickerOpen) {
+                        WeatherLocationPickerView(
+                            activeLocation = activeLocation,
+                            savedCities = savedCities,
+                            searchResults = searchResults,
+                            searchQuery = searchQuery,
+                            isSearchingOnline = isSearchingOnline,
+                            hasLocationPermission = hasLocationPermission,
+                            onSearchQueryChange = onSearchQueryChange,
+                            onSelectLocation = onSelectLocation,
+                            onRemoveSavedCity = onRemoveSavedCity,
+                            onRequestLocationPermission = onRequestLocationPermission,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        when (detailState) {
+                            WeatherDetailUiState.Loading -> {
+                                WeatherLoadingPlaceholder(
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
 
-                        WeatherDetailUiState.Unavailable -> {
-                            WeatherUnavailableView(
-                                onRetry = onRefresh,
-                                onChooseCity = onOpenLocationPicker,
-                                onOpenExternal = onOpenExternalWeather,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
+                            WeatherDetailUiState.Unavailable -> {
+                                WeatherUnavailableView(
+                                    onRetry = onRefresh,
+                                    onChooseCity = onOpenLocationPicker,
+                                    onOpenExternal = onOpenExternalWeather,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
 
-                        is WeatherDetailUiState.Ready -> {
-                            WeatherReportBody(
-                                report = detailState.report,
-                                isOfflineFallback = detailState.isOfflineFallback,
-                                showEnableGpsBanner = activeLocation.isCurrentLocation && !hasLocationPermission,
-                                tempUnit = tempUnit,
-                                use24Hour = use24Hour,
-                                hapticFeedback = hapticFeedback,
-                                reducedMotion = reducedMotion,
-                                formatTemp = formatTemp,
-                                onRequestLocationPermission = onRequestLocationPermission,
-                                onOpenLocationPicker = onOpenLocationPicker,
-                                onOpenExternalWeather = onOpenExternalWeather,
-                                fgColor = fgColor,
-                                bgColor = bgColor,
-                                mutedColor = mutedColor,
-                                outlineColor = outlineColor,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            is WeatherDetailUiState.Ready -> {
+                                WeatherReportBody(
+                                    report = detailState.report,
+                                    isOfflineFallback = detailState.isOfflineFallback,
+                                    showEnableGpsBanner = activeLocation.isCurrentLocation && !hasLocationPermission,
+                                    tempUnit = tempUnit,
+                                    use24Hour = use24Hour,
+                                    hapticFeedback = hapticFeedback,
+                                    reducedMotion = reducedMotion,
+                                    formatTemp = formatTemp,
+                                    onRequestLocationPermission = onRequestLocationPermission,
+                                    onOpenLocationPicker = onOpenLocationPicker,
+                                    onOpenExternalWeather = onOpenExternalWeather,
+                                    fgColor = fgColor,
+                                    bgColor = bgColor,
+                                    mutedColor = mutedColor,
+                                    outlineColor = outlineColor,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
                     }
                 }

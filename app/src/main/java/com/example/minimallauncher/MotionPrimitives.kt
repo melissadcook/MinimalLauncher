@@ -1,6 +1,8 @@
 package com.example.minimallauncher
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
@@ -17,16 +19,27 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 
 internal val LocalReducedMotion = compositionLocalOf { false }
+
+/**
+ * False while a full-screen overlay is running its exit transition, so child screens
+ * immediately disable their BackHandlers and cannot accept stray taps while dismissing.
+ */
+internal val LocalScreenActive = compositionLocalOf { true }
 
 /**
  * Shared GPU-only motion vocabulary grounded in classical animation principles:
@@ -175,5 +188,53 @@ internal fun Modifier.tactilePressScale(
     return this.graphicsLayer {
         scaleX = scale
         scaleY = scale
+    }
+}
+
+/**
+ * Consumes pointer input at [PointerEventPass.Initial] and clears semantics while [active] is
+ * false (e.g. during an exit transition), preventing double-taps, phantom deletes, or duplicate
+ * saves on an already-dismissed pane.
+ */
+internal fun Modifier.blockInputWhenInactive(active: Boolean): Modifier =
+    if (active) {
+        this
+    } else {
+        this
+            .clearAndSetSemantics {}
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                            .changes
+                            .forEach { it.consume() }
+                    }
+                }
+            }
+    }
+
+@Composable
+internal fun OverlayTransitionHost(
+    visible: Boolean,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = MotionTokens.overlayEnter(reducedMotion),
+        exit = MotionTokens.overlayExit(reducedMotion),
+        modifier = modifier
+    ) {
+        val isActive = transition.targetState == EnterExitState.Visible
+        CompositionLocalProvider(LocalScreenActive provides isActive) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blockInputWhenInactive(isActive)
+            ) {
+                content()
+            }
+        }
     }
 }
