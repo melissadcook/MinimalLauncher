@@ -6,16 +6,13 @@ import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +44,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -128,18 +126,6 @@ fun MinimalCalculatorScreen(
             if (hapticFeedback) {
                 runCatching { view.performHapticFeedback(constant) }
             }
-        }
-    }
-
-    val entranceProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
-    LaunchedEffect(reducedMotion) {
-        if (reducedMotion) {
-            entranceProgress.snapTo(1f)
-        } else {
-            entranceProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
-            )
         }
     }
 
@@ -232,99 +218,93 @@ fun MinimalCalculatorScreen(
         }
     }
 
-    val density = LocalDensity.current
-    val slideOffsetPx = with(density) { 18.dp.toPx() }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            // Block touches/swipes from leaking to the launcher underneath.
-            .pointerInput(Unit) {}
-            .graphicsLayer {
-                val p = entranceProgress.value
-                alpha = p
-                translationY = (1f - p) * slideOffsetPx
-            },
-        contentAlignment = Alignment.TopCenter
-    ) {
-        Column(
-            modifier = Modifier
+    CompositionLocalProvider(LocalReducedMotion provides reducedMotion) {
+        Box(
+            modifier = modifier
                 .fillMaxSize()
-                .widthIn(max = 520.dp)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(top = 10.dp, bottom = 16.dp)
+                .background(MaterialTheme.colorScheme.background)
+                // Block touches/swipes from leaking to the launcher underneath.
+                .pointerInput(Unit) {},
+            contentAlignment = Alignment.TopCenter
         ) {
-            CalculatorTopBar(
-                showHistory = showHistory,
-                historyCount = state.history.size,
-                onBack = {
-                    triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                    onClose()
-                },
-                onToggleHistory = {
-                    triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                    showHistory = !showHistory
-                }
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
-
-            CalculatorDisplay(
-                state = state,
-                copiedNoticeVisible = copiedNoticeVisible,
-                onCopyClick = copyResult,
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(0.35f)
-            )
-
-            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.onBackground)
-            Spacer(modifier = Modifier.height(14.dp))
-
-            AnimatedContent(
-                targetState = showHistory,
-                transitionSpec = {
-                    if (reducedMotion) {
-                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                    } else {
-                        fadeIn(tween(140)) togetherWith fadeOut(tween(100))
+                    .fillMaxSize()
+                    .widthIn(max = 520.dp)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 10.dp, bottom = 16.dp)
+            ) {
+                CalculatorTopBar(
+                    showHistory = showHistory,
+                    historyCount = state.history.size,
+                    onBack = {
+                        triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onClose()
+                    },
+                    onToggleHistory = {
+                        triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                        showHistory = !showHistory
                     }
-                },
-                label = "CalculatorBodyTransition",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(0.65f)
-            ) { historyOpen ->
-                if (historyOpen) {
-                    CalculatorHistoryPanel(
-                        history = state.history,
-                        onRecall = { entry ->
-                            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                            applyTransform { CalculatorEngine.recallFromHistory(it, entry) }
-                            showHistory = false
-                        },
-                        onClearHistory = {
-                            triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                            applyTransform { CalculatorEngine.clearHistory(it) }
-                        }
-                    )
-                } else {
-                    CalculatorKeypad(
-                        activeOperator = state.activeOperator,
-                        reducedMotion = reducedMotion,
-                        onDigit = onDigitClick,
-                        onDecimal = onDecimalClick,
-                        onOperator = onOperatorClick,
-                        onToggleSign = onToggleSignClick,
-                        onPercent = onPercentClick,
-                        onBackspace = onBackspaceClick,
-                        onClear = onClearClick,
-                        onEquals = onEqualsClick
-                    )
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+
+                CalculatorDisplay(
+                    state = state,
+                    copiedNoticeVisible = copiedNoticeVisible,
+                    reducedMotion = reducedMotion,
+                    onCopyClick = copyResult,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(0.35f)
+                )
+
+                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.onBackground)
+                Spacer(modifier = Modifier.height(14.dp))
+
+                AnimatedContent(
+                    targetState = showHistory,
+                    transitionSpec = {
+                        MotionTokens.sheetRise(
+                            entering = targetState,
+                            reducedMotion = reducedMotion
+                        )
+                    },
+                    label = "CalculatorBodyTransition",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(0.65f)
+                ) { historyOpen ->
+                    if (historyOpen) {
+                        CalculatorHistoryPanel(
+                            history = state.history,
+                            onRecall = { entry ->
+                                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                                applyTransform { CalculatorEngine.recallFromHistory(it, entry) }
+                                showHistory = false
+                            },
+                            onClearHistory = {
+                                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                                applyTransform { CalculatorEngine.clearHistory(it) }
+                            }
+                        )
+                    } else {
+                        CalculatorKeypad(
+                            activeOperator = state.activeOperator,
+                            reducedMotion = reducedMotion,
+                            onDigit = onDigitClick,
+                            onDecimal = onDecimalClick,
+                            onOperator = onOperatorClick,
+                            onToggleSign = onToggleSignClick,
+                            onPercent = onPercentClick,
+                            onBackspace = onBackspaceClick,
+                            onClear = onClearClick,
+                            onEquals = onEqualsClick
+                        )
+                    }
                 }
             }
         }
@@ -339,6 +319,9 @@ private fun CalculatorTopBar(
     onToggleHistory: () -> Unit
 ) {
     val backLabel = stringResource(id = R.string.calc_back)
+    val reducedMotion = LocalReducedMotion.current
+    val backInteraction = remember { MutableInteractionSource() }
+    val historyInteraction = remember { MutableInteractionSource() }
     val historyLabel = if (showHistory) {
         stringResource(id = R.string.calc_keypad)
     } else if (historyCount > 0) {
@@ -360,13 +343,19 @@ private fun CalculatorTopBar(
             Box(
                 modifier = Modifier
                     .size(44.dp)
+                    .tactilePressScale(backInteraction, reducedMotion)
                     .border(
                         width = 1.dp,
                         color = MaterialTheme.colorScheme.onBackground,
                         shape = RoundedCornerShape(0.dp)
                     )
                     .semantics { contentDescription = backLabel }
-                    .clickable(role = Role.Button, onClick = onBack),
+                    .clickable(
+                        interactionSource = backInteraction,
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                        onClick = onBack
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 BackArrowGlyph(
@@ -389,6 +378,7 @@ private fun CalculatorTopBar(
         Box(
             modifier = Modifier
                 .heightIn(min = 44.dp)
+                .tactilePressScale(historyInteraction, reducedMotion)
                 .border(
                     width = 1.dp,
                     color = MaterialTheme.colorScheme.onBackground,
@@ -397,7 +387,12 @@ private fun CalculatorTopBar(
                 .background(
                     if (showHistory) MaterialTheme.colorScheme.onBackground else Color.Transparent
                 )
-                .clickable(role = Role.Button, onClick = onToggleHistory)
+                .clickable(
+                    interactionSource = historyInteraction,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClick = onToggleHistory
+                )
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -420,6 +415,7 @@ private fun CalculatorTopBar(
 private fun CalculatorDisplay(
     state: CalculatorState,
     copiedNoticeVisible: Boolean,
+    reducedMotion: Boolean,
     onCopyClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -431,6 +427,34 @@ private fun CalculatorDisplay(
     val previewText = remember(state) { state.previewDisplay }
     val canCopy = remember(state) { state.error == null && state.copyableValue.isNotEmpty() }
     val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+
+    // Damped horizontal recoil micro-shake on divide-by-zero / overflow error
+    val errorShakePx = remember { Animatable(0f) }
+    LaunchedEffect(state.error, reducedMotion) {
+        if (state.error != null && !reducedMotion) {
+            val stepsDp = floatArrayOf(-10f, 8f, -5f, 2f, 0f)
+            for (dpVal in stepsDp) {
+                errorShakePx.animateTo(
+                    targetValue = with(density) { dpVal.dp.toPx() },
+                    animationSpec = tween(durationMillis = 48)
+                )
+            }
+        } else {
+            errorShakePx.snapTo(0f)
+        }
+    }
+
+    // Weighted upward settle follow-through when '=' evaluates a result
+    val evalSettleY = remember { Animatable(0f) }
+    LaunchedEffect(state.justEvaluated, state.completedExpression, reducedMotion) {
+        if (state.justEvaluated && state.error == null && !reducedMotion) {
+            evalSettleY.snapTo(with(density) { 6.dp.toPx() })
+            evalSettleY.animateTo(0f, animationSpec = MotionTokens.TactileSpring)
+        } else {
+            evalSettleY.snapTo(0f)
+        }
+    }
 
     LaunchedEffect(displayText, scrollState.maxValue) {
         scrollState.scrollTo(scrollState.maxValue)
@@ -508,6 +532,10 @@ private fun CalculatorDisplay(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer {
+                    translationX = errorShakePx.value
+                    translationY = evalSettleY.value
+                }
                 .horizontalScroll(scrollState),
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically

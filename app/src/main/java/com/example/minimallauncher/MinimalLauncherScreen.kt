@@ -23,6 +23,7 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -802,6 +803,17 @@ fun MinimalLauncherScreen(
     val hasActiveOverlay = showCalculator || showContacts || showWeather || showCalendar
     val isHomeActive = isScreenResumed && !hasActiveOverlay
 
+    // Staging principle: subtly recede the Home screen as a built-in app lifts into view.
+    val homeDepthProgress = animateFloatAsState(
+        targetValue = if (hasActiveOverlay) 1f else 0f,
+        animationSpec = if (effectiveReducedMotion) {
+            tween(durationMillis = 0)
+        } else {
+            tween(durationMillis = MotionTokens.OVERLAY_ENTER_MS, easing = MotionTokens.EmphasizedDecel)
+        },
+        label = "homeOverlayStaging"
+    )
+
     Box(modifier = modifier.fillMaxSize()) {
         MinimalLauncherContent(
             timeText = "",
@@ -864,10 +876,22 @@ fun MinimalLauncherScreen(
             onAppClickWithBounds = launchAppAction,
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    val d = homeDepthProgress.value
+                    val s = 1f - 0.032f * d
+                    scaleX = s
+                    scaleY = s
+                    alpha = 1f - 0.42f * d
+                }
                 .then(if (hasActiveOverlay) Modifier.clearAndSetSemantics {} else Modifier)
         )
 
-        if (showCalculator) {
+        AnimatedVisibility(
+            visible = showCalculator,
+            enter = MotionTokens.overlayEnter(effectiveReducedMotion),
+            exit = MotionTokens.overlayExit(effectiveReducedMotion),
+            modifier = Modifier.fillMaxSize()
+        ) {
             MinimalCalculatorScreen(
                 state = calculatorState,
                 onStateChange = { calculatorState = it },
@@ -879,7 +903,12 @@ fun MinimalLauncherScreen(
             )
         }
 
-        if (showContacts) {
+        AnimatedVisibility(
+            visible = showContacts,
+            enter = MotionTokens.overlayEnter(effectiveReducedMotion),
+            exit = MotionTokens.overlayExit(effectiveReducedMotion),
+            modifier = Modifier.fillMaxSize()
+        ) {
             MinimalContactsScreen(
                 speedDialContacts = speedDialContacts,
                 hapticFeedback = settings.hapticFeedback,
@@ -908,7 +937,12 @@ fun MinimalLauncherScreen(
             )
         }
 
-        if (showWeather) {
+        AnimatedVisibility(
+            visible = showWeather,
+            enter = MotionTokens.overlayEnter(effectiveReducedMotion),
+            exit = MotionTokens.overlayExit(effectiveReducedMotion),
+            modifier = Modifier.fillMaxSize()
+        ) {
             val use24HourWeather = settings.resolve24HourFormat(systemIs24Hour)
             MinimalWeatherScreen(
                 tempUnit = settings.tempUnit,
@@ -945,7 +979,12 @@ fun MinimalLauncherScreen(
             )
         }
 
-        if (showCalendar) {
+        AnimatedVisibility(
+            visible = showCalendar,
+            enter = MotionTokens.overlayEnter(effectiveReducedMotion),
+            exit = MotionTokens.overlayExit(effectiveReducedMotion),
+            modifier = Modifier.fillMaxSize()
+        ) {
             val use24HourCalendar = settings.resolve24HourFormat(systemIs24Hour)
             MinimalCalendarScreen(
                 use24Hour = use24HourCalendar,

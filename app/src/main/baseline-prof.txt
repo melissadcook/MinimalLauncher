@@ -1,5 +1,7 @@
 HSPLcom/example/minimallauncher/MainActivity;->**(**)**
 HSPLcom/example/minimallauncher/MinimalLauncherScreenKt;->**(**)**
+HSPLcom/example/minimallauncher/MotionTokens;->**(**)**
+HSPLcom/example/minimallauncher/MotionPrimitivesKt;->**(**)**
 HSPLcom/example/minimallauncher/ClockHeaderKt;->**(**)**
 HSPLcom/example/minimallauncher/WeatherHeaderWidgetKt;->**(**)**
 HSPLcom/example/minimallauncher/MainContactsWidgetKt;->**(**)**

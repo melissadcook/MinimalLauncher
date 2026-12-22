@@ -13,18 +13,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +56,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -768,23 +767,15 @@ internal fun MinimalContactsContent(
     val selectedContact = remember(contacts, selectedContactId) {
         selectedContactId?.let { id -> contacts.firstOrNull { it.contactId == id } }
     }
+    var lastSelectedContact by remember { mutableStateOf<DeviceContact?>(null) }
+    if (selectedContact != null) lastSelectedContact = selectedContact
+    var lastEditorDraft by remember { mutableStateOf<ContactDraft?>(null) }
+    if (editorDraft != null) lastEditorDraft = editorDraft
 
     val screenMode = when {
         editorDraft != null -> ContactsScreenMode.EDITOR
         selectedContact != null -> ContactsScreenMode.DETAIL
         else -> ContactsScreenMode.LIST
-    }
-
-    val entranceProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
-    LaunchedEffect(reducedMotion) {
-        if (reducedMotion) {
-            entranceProgress.snapTo(1f)
-        } else {
-            entranceProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
-            )
-        }
     }
 
     BackHandler(enabled = true) {
@@ -802,66 +793,77 @@ internal fun MinimalContactsContent(
         }
     }
 
-    val density = LocalDensity.current
-    val slideOffsetPx = with(density) { 18.dp.toPx() }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            // Block horizontal swipes/taps from reaching the launcher underneath.
-            .pointerInput(Unit) {}
-            .graphicsLayer {
-                val p = entranceProgress.value
-                alpha = p
-                translationY = (1f - p) * slideOffsetPx
-            },
-        contentAlignment = Alignment.TopCenter
-    ) {
-        Column(
-            modifier = Modifier
+    CompositionLocalProvider(LocalReducedMotion provides reducedMotion) {
+        Box(
+            modifier = modifier
                 .fillMaxSize()
-                .widthIn(max = 520.dp)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 20.dp)
-                .padding(top = 10.dp, bottom = 14.dp)
+                .background(MaterialTheme.colorScheme.background)
+                // Block horizontal swipes/taps from reaching the launcher underneath.
+                .pointerInput(Unit) {},
+            contentAlignment = Alignment.TopCenter
         ) {
-            AnimatedContent(
-                targetState = screenMode,
-                transitionSpec = {
-                    if (reducedMotion) {
-                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                    } else {
-                        fadeIn(tween(150)) togetherWith fadeOut(tween(100))
-                    }
-                },
-                label = "ContactsScreenTransition",
-                modifier = Modifier.weight(1f)
-            ) { mode ->
-                when (mode) {
-                    ContactsScreenMode.EDITOR -> {
-                        val draft = editorDraft ?: ContactDraft()
-                        ContactEditorView(
-                            initialDraft = draft,
-                            writableAccounts = writableAccounts,
-                            isSaving = isSaving,
-                            onCancel = {
-                                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                                onDismissEditor()
-                            },
-                            onSave = { updated ->
-                                triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
-                                onSaveDraft(updated)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 520.dp)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 10.dp, bottom = 14.dp)
+            ) {
+                AnimatedContent(
+                    targetState = screenMode,
+                    transitionSpec = {
+                        when {
+                            targetState == ContactsScreenMode.EDITOR ||
+                                initialState == ContactsScreenMode.EDITOR -> {
+                                MotionTokens.sheetRise(
+                                    entering = targetState == ContactsScreenMode.EDITOR,
+                                    reducedMotion = reducedMotion
+                                )
                             }
-                        )
-                    }
 
-                    ContactsScreenMode.DETAIL -> {
-                        val contact = selectedContact
-                        if (contact != null) {
-                            ContactDetailView(
+                            targetState == ContactsScreenMode.DETAIL -> {
+                                MotionTokens.horizontalDrill(
+                                    forward = true,
+                                    reducedMotion = reducedMotion
+                                )
+                            }
+
+                            else -> {
+                                MotionTokens.horizontalDrill(
+                                    forward = false,
+                                    reducedMotion = reducedMotion
+                                )
+                            }
+                        }
+                    },
+                    label = "ContactsScreenTransition",
+                    modifier = Modifier.weight(1f)
+                ) { mode ->
+                    when (mode) {
+                        ContactsScreenMode.EDITOR -> {
+                            val draft = editorDraft ?: lastEditorDraft ?: ContactDraft()
+                            ContactEditorView(
+                                initialDraft = draft,
+                                writableAccounts = writableAccounts,
+                                isSaving = isSaving,
+                                onCancel = {
+                                    triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    onDismissEditor()
+                                },
+                                onSave = { updated ->
+                                    triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
+                                    onSaveDraft(updated)
+                                }
+                            )
+                        }
+
+                        ContactsScreenMode.DETAIL -> {
+                            val contact = selectedContact ?: lastSelectedContact
+                            if (contact != null) {
+                                ContactDetailView(
                                 contact = contact,
                                 note = selectedContactNote.ifBlank { contact.note },
                                 isPinnedToHome = contact.isPinnedToHome(speedDialNormalized),
@@ -999,6 +1001,7 @@ internal fun MinimalContactsContent(
                 )
             }
         }
+    }
     }
 }
 
@@ -1556,6 +1559,20 @@ private fun ContactDetailView(
     val starDesc = stringResource(
         id = if (contact.starred) R.string.contacts_star_remove else R.string.contacts_star_add
     )
+    val reducedMotion = LocalReducedMotion.current
+    val starInteraction = remember { MutableInteractionSource() }
+    val starBounce = remember(contact.contactId) { Animatable(1f) }
+    var previousStarred by remember(contact.contactId) { mutableStateOf(contact.starred) }
+    LaunchedEffect(contact.starred, reducedMotion) {
+        val wasStarred = previousStarred
+        previousStarred = contact.starred
+        if (!wasStarred && contact.starred && !reducedMotion) {
+            starBounce.animateTo(1.26f, animationSpec = tween(durationMillis = 100))
+            starBounce.animateTo(1f, animationSpec = MotionTokens.BouncyAccentSpring)
+        } else {
+            starBounce.snapTo(1f)
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Detail top bar
@@ -1576,12 +1593,18 @@ private fun ContactDetailView(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
+                        .tactilePressScale(starInteraction, reducedMotion)
                         .border(1.dp, MaterialTheme.colorScheme.onBackground, RoundedCornerShape(0.dp))
                         .background(
                             if (contact.starred) MaterialTheme.colorScheme.onBackground else Color.Transparent
                         )
                         .semantics { contentDescription = starDesc }
-                        .clickable(role = Role.Button, onClick = onToggleStar),
+                        .clickable(
+                            interactionSource = starInteraction,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClick = onToggleStar
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     StarGlyph(
@@ -1591,7 +1614,12 @@ private fun ContactDetailView(
                             MaterialTheme.colorScheme.onBackground
                         },
                         filled = contact.starred,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier
+                            .size(18.dp)
+                            .graphicsLayer {
+                                scaleX = starBounce.value
+                                scaleY = starBounce.value
+                            }
                     )
                 }
 
@@ -2281,12 +2309,20 @@ private fun SquareBackButton(
     contentDesc: String,
     onClick: () -> Unit
 ) {
+    val reducedMotion = LocalReducedMotion.current
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .size(44.dp)
+            .tactilePressScale(interactionSource, reducedMotion)
             .border(1.dp, MaterialTheme.colorScheme.onBackground, RoundedCornerShape(0.dp))
             .semantics { contentDescription = contentDesc }
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         ContactsBackArrowGlyph(
@@ -2302,12 +2338,20 @@ private fun ContactSquareIconButton(
     contentDesc: String,
     onClick: () -> Unit
 ) {
+    val reducedMotion = LocalReducedMotion.current
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .size(44.dp)
+            .tactilePressScale(interactionSource, reducedMotion)
             .border(1.dp, MaterialTheme.colorScheme.onBackground, RoundedCornerShape(0.dp))
             .semantics { contentDescription = contentDesc }
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick
+            )
             .padding(10.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -2328,6 +2372,8 @@ private fun MonoActionTileButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val reducedMotion = LocalReducedMotion.current
+    val interactionSource = remember { MutableInteractionSource() }
     val contentColor = if (inverted) {
         MaterialTheme.colorScheme.background
     } else {
@@ -2336,9 +2382,15 @@ private fun MonoActionTileButton(
     Row(
         modifier = modifier
             .heightIn(min = 48.dp)
+            .tactilePressScale(interactionSource, reducedMotion, pressedScale = 0.96f)
             .border(1.dp, MaterialTheme.colorScheme.onBackground, RoundedCornerShape(0.dp))
             .background(if (inverted) MaterialTheme.colorScheme.onBackground else Color.Transparent)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick
+            )
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically

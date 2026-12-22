@@ -13,14 +13,14 @@ import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +48,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,7 +69,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
@@ -478,6 +478,12 @@ fun MinimalCalendarScreen(
     )
 }
 
+private enum class CalendarScreenMode {
+    MONTH,
+    DETAIL,
+    EDITOR
+}
+
 @Composable
 fun MinimalCalendarContent(
     today: LocalDate,
@@ -519,156 +525,186 @@ fun MinimalCalendarContent(
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val outlineColor = MaterialTheme.colorScheme.outline
 
-    val entranceProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
-    LaunchedEffect(reducedMotion) {
-        if (reducedMotion) {
-            entranceProgress.snapTo(1f)
-        } else {
-            entranceProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
-            )
-        }
-    }
-
     val filteredEvents = remember(events, filterCalendarId) {
         CalendarRepository.filterEventsByCalendar(events, filterCalendarId)
-    }
-    val eventsByDate = remember(filteredEvents, visibleMonth) {
-        CalendarRepository.eventsByDateMap(
-            events = filteredEvents,
-            rangeStart = visibleMonth.atDay(1),
-            rangeEndInclusive = visibleMonth.atEndOfMonth()
-        )
     }
     val writableCalendars = remember(calendars) {
         calendars.filter { it.isWritable }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(bgColor)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .graphicsLayer {
-                alpha = 0.88f + 0.12f * entranceProgress.value
-                translationY = (1f - entranceProgress.value) * 18f
-            }
-    ) {
-        when {
-            editorDraft != null -> {
-                CalendarEventEditorView(
-                    draft = editorDraft,
-                    today = today,
-                    writableCalendars = writableCalendars,
-                    preferredCalendarId = preferredCalendarId,
-                    use24Hour = use24Hour,
-                    isSaving = isMutating,
-                    onDraftChange = onDraftChange,
-                    onCancel = onDismissEditor,
-                    onSave = onSaveEvent,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+    var lastDetailEvent by remember { mutableStateOf<CalendarEventItem?>(null) }
+    if (selectedEvent != null) lastDetailEvent = selectedEvent
+    var lastEditorDraft by remember { mutableStateOf<EventDraft?>(null) }
+    if (editorDraft != null) lastEditorDraft = editorDraft
 
-            selectedEvent != null -> {
-                CalendarEventDetailView(
-                    event = selectedEvent,
-                    use24Hour = use24Hour,
-                    isDeleting = isMutating,
-                    onBack = onClearSelectedEvent,
-                    onEdit = { onStartEditEvent(selectedEvent) },
-                    onDelete = { onDeleteEvent(selectedEvent) },
-                    onOpenLocationInMaps = onOpenLocationInMaps,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+    val screenMode = when {
+        editorDraft != null -> CalendarScreenMode.EDITOR
+        selectedEvent != null -> CalendarScreenMode.DETAIL
+        else -> CalendarScreenMode.MONTH
+    }
 
-            else -> {
-                val showTodayButton = selectedDate != today || visibleMonth != YearMonth.from(today)
+    CompositionLocalProvider(LocalReducedMotion provides reducedMotion) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(bgColor)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            AnimatedContent(
+                targetState = screenMode,
+                transitionSpec = {
+                    when {
+                        targetState == CalendarScreenMode.EDITOR ||
+                            initialState == CalendarScreenMode.EDITOR -> {
+                            MotionTokens.sheetRise(
+                                entering = targetState == CalendarScreenMode.EDITOR,
+                                reducedMotion = reducedMotion
+                            )
+                        }
 
-                CalendarTopBar(
-                    title = stringResource(id = R.string.app_calendar),
-                    showTodayButton = hasReadPermission && showTodayButton,
-                    showNewButton = hasReadPermission,
-                    onBack = onClose,
-                    onJumpToToday = onJumpToToday,
-                    onNewEvent = { onStartNewEvent(selectedDate) }
-                )
+                        targetState == CalendarScreenMode.DETAIL -> {
+                            MotionTokens.horizontalDrill(
+                                forward = true,
+                                reducedMotion = reducedMotion
+                            )
+                        }
 
-                HorizontalDivider(thickness = 1.dp, color = outlineColor)
-
-                if (hasReadPermission && calendars.size > 1) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CalendarFilterChip(
-                            label = stringResource(id = R.string.calendar_filter_all),
-                            selected = filterCalendarId == null,
-                            onClick = { onSelectFilterCalendar(null) }
-                        )
-                        calendars.forEach { cal ->
-                            CalendarFilterChip(
-                                label = cal.displayName,
-                                selected = filterCalendarId == cal.id,
-                                onClick = { onSelectFilterCalendar(cal.id) }
+                        else -> {
+                            MotionTokens.horizontalDrill(
+                                forward = false,
+                                reducedMotion = reducedMotion
                             )
                         }
                     }
-                    HorizontalDivider(thickness = 1.dp, color = outlineColor)
-                }
-
-                if (!noticeText.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(fgColor)
-                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = noticeText,
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                            color = bgColor
-                        )
+                },
+                label = "CalendarScreenTransition",
+                modifier = Modifier.fillMaxSize()
+            ) { mode ->
+                when (mode) {
+                    CalendarScreenMode.EDITOR -> {
+                        val draft = editorDraft ?: lastEditorDraft
+                        if (draft != null) {
+                            CalendarEventEditorView(
+                                draft = draft,
+                                today = today,
+                                writableCalendars = writableCalendars,
+                                preferredCalendarId = preferredCalendarId,
+                                use24Hour = use24Hour,
+                                isSaving = isMutating,
+                                onDraftChange = onDraftChange,
+                                onCancel = onDismissEditor,
+                                onSave = onSaveEvent,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
-                }
 
-                if (!hasReadPermission) {
-                    CalendarPermissionView(
-                        onGrant = onRequestPermission,
-                        onOpenSettings = onOpenAppSettings,
-                        onOpenSystemCalendar = onOpenSystemCalendar,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    )
-                } else {
-                    CalendarMainBody(
-                        today = today,
-                        visibleMonth = visibleMonth,
-                        selectedDate = selectedDate,
-                        hasCalendars = calendars.isNotEmpty(),
-                        filteredEvents = filteredEvents,
-                        eventsByDate = eventsByDate,
-                        isLoading = isLoading,
-                        use24Hour = use24Hour,
-                        onSelectDate = onSelectDate,
-                        onChangeMonth = onChangeMonth,
-                        onSelectEvent = onSelectEvent,
-                        onStartNewEvent = onStartNewEvent,
-                        onOpenSystemCalendar = onOpenSystemCalendar,
-                        fgColor = fgColor,
-                        bgColor = bgColor,
-                        mutedColor = mutedColor,
-                        outlineColor = outlineColor,
-                        modifier = Modifier.weight(1f)
-                    )
+                    CalendarScreenMode.DETAIL -> {
+                        val ev = selectedEvent ?: lastDetailEvent
+                        if (ev != null) {
+                            CalendarEventDetailView(
+                                event = ev,
+                                use24Hour = use24Hour,
+                                isDeleting = isMutating,
+                                onBack = onClearSelectedEvent,
+                                onEdit = { onStartEditEvent(ev) },
+                                onDelete = { onDeleteEvent(ev) },
+                                onOpenLocationInMaps = onOpenLocationInMaps,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+
+                    CalendarScreenMode.MONTH -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            val showTodayButton =
+                                selectedDate != today || visibleMonth != YearMonth.from(today)
+
+                            CalendarTopBar(
+                                title = stringResource(id = R.string.app_calendar),
+                                showTodayButton = hasReadPermission && showTodayButton,
+                                showNewButton = hasReadPermission,
+                                onBack = onClose,
+                                onJumpToToday = onJumpToToday,
+                                onNewEvent = { onStartNewEvent(selectedDate) }
+                            )
+
+                            HorizontalDivider(thickness = 1.dp, color = outlineColor)
+
+                            if (hasReadPermission && calendars.size > 1) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CalendarFilterChip(
+                                        label = stringResource(id = R.string.calendar_filter_all),
+                                        selected = filterCalendarId == null,
+                                        onClick = { onSelectFilterCalendar(null) }
+                                    )
+                                    calendars.forEach { cal ->
+                                        CalendarFilterChip(
+                                            label = cal.displayName,
+                                            selected = filterCalendarId == cal.id,
+                                            onClick = { onSelectFilterCalendar(cal.id) }
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(thickness = 1.dp, color = outlineColor)
+                            }
+
+                            if (!noticeText.isNullOrBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(fgColor)
+                                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = noticeText,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                        color = bgColor
+                                    )
+                                }
+                            }
+
+                            if (!hasReadPermission) {
+                                CalendarPermissionView(
+                                    onGrant = onRequestPermission,
+                                    onOpenSettings = onOpenAppSettings,
+                                    onOpenSystemCalendar = onOpenSystemCalendar,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                )
+                            } else {
+                                CalendarMainBody(
+                                    today = today,
+                                    visibleMonth = visibleMonth,
+                                    selectedDate = selectedDate,
+                                    hasCalendars = calendars.isNotEmpty(),
+                                    filteredEvents = filteredEvents,
+                                    isLoading = isLoading,
+                                    use24Hour = use24Hour,
+                                    reducedMotion = reducedMotion,
+                                    onSelectDate = onSelectDate,
+                                    onChangeMonth = onChangeMonth,
+                                    onSelectEvent = onSelectEvent,
+                                    onStartNewEvent = onStartNewEvent,
+                                    onOpenSystemCalendar = onOpenSystemCalendar,
+                                    fgColor = fgColor,
+                                    bgColor = bgColor,
+                                    mutedColor = mutedColor,
+                                    outlineColor = outlineColor,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -687,6 +723,10 @@ private fun CalendarTopBar(
     val fgColor = MaterialTheme.colorScheme.onBackground
     val bgColor = MaterialTheme.colorScheme.background
     val backDesc = stringResource(id = R.string.calc_back)
+    val reducedMotion = LocalReducedMotion.current
+    val backInteraction = remember { MutableInteractionSource() }
+    val todayInteraction = remember { MutableInteractionSource() }
+    val newInteraction = remember { MutableInteractionSource() }
 
     Row(
         modifier = Modifier
@@ -698,8 +738,14 @@ private fun CalendarTopBar(
         Box(
             modifier = Modifier
                 .size(44.dp)
+                .tactilePressScale(backInteraction, reducedMotion)
                 .border(1.dp, fgColor, RoundedCornerShape(0.dp))
-                .clickable(role = Role.Button, onClick = onBack)
+                .clickable(
+                    interactionSource = backInteraction,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClick = onBack
+                )
                 .semantics { contentDescription = backDesc },
             contentAlignment = Alignment.Center
         ) {
@@ -719,8 +765,14 @@ private fun CalendarTopBar(
             Box(
                 modifier = Modifier
                     .heightIn(min = 40.dp)
+                    .tactilePressScale(todayInteraction, reducedMotion)
                     .border(1.dp, fgColor, RoundedCornerShape(0.dp))
-                    .clickable(role = Role.Button, onClick = onJumpToToday)
+                    .clickable(
+                        interactionSource = todayInteraction,
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                        onClick = onJumpToToday
+                    )
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -737,8 +789,14 @@ private fun CalendarTopBar(
             Box(
                 modifier = Modifier
                     .heightIn(min = 40.dp)
+                    .tactilePressScale(newInteraction, reducedMotion)
                     .background(fgColor)
-                    .clickable(role = Role.Button, onClick = onNewEvent)
+                    .clickable(
+                        interactionSource = newInteraction,
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                        onClick = onNewEvent
+                    )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -760,9 +818,9 @@ private fun CalendarMainBody(
     selectedDate: LocalDate,
     hasCalendars: Boolean,
     filteredEvents: List<CalendarEventItem>,
-    eventsByDate: Map<LocalDate, List<CalendarEventItem>>,
     isLoading: Boolean,
     use24Hour: Boolean,
+    reducedMotion: Boolean,
     onSelectDate: (LocalDate) -> Unit,
     onChangeMonth: (YearMonth) -> Unit,
     onSelectEvent: (CalendarEventItem) -> Unit,
@@ -774,19 +832,25 @@ private fun CalendarMainBody(
     outlineColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val cells = remember(visibleMonth) { CalendarRepository.buildMonthGridCells(visibleMonth) }
-    val dayEvents = remember(eventsByDate, selectedDate) { eventsByDate[selectedDate].orEmpty() }
+    val activeEventsByDate = remember(filteredEvents, visibleMonth) {
+        CalendarRepository.eventsByDateMap(
+            events = filteredEvents,
+            rangeStart = visibleMonth.atDay(1),
+            rangeEndInclusive = visibleMonth.atEndOfMonth()
+        )
+    }
+    val dayEvents = remember(activeEventsByDate, selectedDate) {
+        activeEventsByDate[selectedDate].orEmpty()
+    }
     val upcomingEvents = remember(filteredEvents, selectedDate) {
         filteredEvents.filter { it.startLocalDate().isAfter(selectedDate) }.take(8)
-    }
-
-    val monthHeaderLabel = remember(visibleMonth) {
-        visibleMonth.format(ClockFormatterCache.formatter("MMMM yyyy", Locale.getDefault()))
     }
     val selectedDayHeading = remember(selectedDate) {
         selectedDate.format(ClockFormatterCache.formatter("EEEE, MMM d", Locale.getDefault()))
             .uppercase(Locale.getDefault())
     }
+    val prevInteraction = remember { MutableInteractionSource() }
+    val nextInteraction = remember { MutableInteractionSource() }
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
@@ -812,8 +876,13 @@ private fun CalendarMainBody(
                     Box(
                         modifier = Modifier
                             .size(44.dp)
+                            .tactilePressScale(prevInteraction, reducedMotion)
                             .border(1.dp, outlineColor, RoundedCornerShape(0.dp))
-                            .clickable(role = Role.Button) {
+                            .clickable(
+                                interactionSource = prevInteraction,
+                                indication = LocalIndication.current,
+                                role = Role.Button
+                            ) {
                                 onChangeMonth(visibleMonth.minusMonths(1))
                             }
                             .semantics { contentDescription = prevDesc },
@@ -826,19 +895,41 @@ private fun CalendarMainBody(
                         )
                     }
 
-                    Text(
-                        text = monthHeaderLabel,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                        color = fgColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    AnimatedContent(
+                        targetState = visibleMonth,
+                        transitionSpec = {
+                            MotionTokens.directionalMonthSlide(
+                                forward = targetState > initialState,
+                                reducedMotion = reducedMotion
+                            )
+                        },
+                        label = "CalendarMonthLabelSlide",
+                        modifier = Modifier.weight(1f)
+                    ) { month ->
+                        val monthLabel = remember(month) {
+                            month.format(ClockFormatterCache.formatter("MMMM yyyy", Locale.getDefault()))
+                        }
+                        Text(
+                            text = monthLabel,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                            color = fgColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
 
                     Box(
                         modifier = Modifier
                             .size(44.dp)
+                            .tactilePressScale(nextInteraction, reducedMotion)
                             .border(1.dp, outlineColor, RoundedCornerShape(0.dp))
-                            .clickable(role = Role.Button) {
+                            .clickable(
+                                interactionSource = nextInteraction,
+                                indication = LocalIndication.current,
+                                role = Role.Button
+                            ) {
                                 onChangeMonth(visibleMonth.plusMonths(1))
                             }
                             .semantics { contentDescription = nextDesc },
@@ -866,67 +957,88 @@ private fun CalendarMainBody(
                     }
                 }
 
-                // Week rows
-                cells.chunked(7).forEach { week ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        week.forEach { date ->
-                            if (date == null) {
-                                Spacer(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                )
-                            } else {
-                                val isSelected = date == selectedDate
-                                val isToday = date == today
-                                val eventCount = eventsByDate[date]?.size ?: 0
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 44.dp)
-                                        .background(if (isSelected) fgColor else Color.Transparent)
-                                        .then(
-                                            if (isToday && !isSelected) {
-                                                Modifier.border(1.5.dp, fgColor, RoundedCornerShape(0.dp))
-                                            } else {
-                                                Modifier
-                                            }
+                // Directional month-slide grid
+                AnimatedContent(
+                    targetState = visibleMonth,
+                    transitionSpec = {
+                        MotionTokens.directionalMonthSlide(
+                            forward = targetState > initialState,
+                            reducedMotion = reducedMotion
+                        )
+                    },
+                    label = "CalendarMonthGridSlide"
+                ) { month ->
+                    val cells = remember(month) { CalendarRepository.buildMonthGridCells(month) }
+                    val monthEventsByDate = remember(filteredEvents, month) {
+                        CalendarRepository.eventsByDateMap(
+                            events = filteredEvents,
+                            rangeStart = month.atDay(1),
+                            rangeEndInclusive = month.atEndOfMonth()
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        cells.chunked(7).forEach { week ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                week.forEach { date ->
+                                    if (date == null) {
+                                        Spacer(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(44.dp)
                                         )
-                                        .clickable(role = Role.Button) { onSelectDate(date) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
-                                    ) {
-                                        Text(
-                                            text = date.dayOfMonth.toString(),
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontWeight = if (isSelected || isToday) {
-                                                    FontWeight.Bold
-                                                } else {
-                                                    FontWeight.Normal
-                                                },
-                                                fontFeatureSettings = "tnum"
-                                            ),
-                                            color = if (isSelected) bgColor else fgColor,
-                                            maxLines = 1
-                                        )
-                                        if (eventCount > 0) {
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                val dots = minOf(eventCount, 3)
-                                                repeat(dots) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(3.5.dp)
-                                                            .background(
-                                                                if (isSelected) bgColor else fgColor
+                                    } else {
+                                        val isSelected = date == selectedDate
+                                        val isToday = date == today
+                                        val eventCount = monthEventsByDate[date]?.size ?: 0
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 44.dp)
+                                                .background(if (isSelected) fgColor else Color.Transparent)
+                                                .then(
+                                                    if (isToday && !isSelected) {
+                                                        Modifier.border(1.5.dp, fgColor, RoundedCornerShape(0.dp))
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
+                                                .clickable(role = Role.Button) { onSelectDate(date) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center
+                                            ) {
+                                                Text(
+                                                    text = date.dayOfMonth.toString(),
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontWeight = if (isSelected || isToday) {
+                                                            FontWeight.Bold
+                                                        } else {
+                                                            FontWeight.Normal
+                                                        },
+                                                        fontFeatureSettings = "tnum"
+                                                    ),
+                                                    color = if (isSelected) bgColor else fgColor,
+                                                    maxLines = 1
+                                                )
+                                                if (eventCount > 0) {
+                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        val dots = minOf(eventCount, 3)
+                                                        repeat(dots) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(3.5.dp)
+                                                                    .background(
+                                                                        if (isSelected) bgColor else fgColor
+                                                                    )
                                                             )
-                                                    )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }

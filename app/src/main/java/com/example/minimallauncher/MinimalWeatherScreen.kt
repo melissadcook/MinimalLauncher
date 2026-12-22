@@ -5,11 +5,15 @@ import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -17,11 +21,16 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +59,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,6 +79,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -426,18 +437,6 @@ fun MinimalWeatherContent(
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val outlineColor = MaterialTheme.colorScheme.outline
 
-    val entranceProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
-    LaunchedEffect(reducedMotion) {
-        if (reducedMotion) {
-            entranceProgress.snapTo(1f)
-        } else {
-            entranceProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
-            )
-        }
-    }
-
     val formatTemp: (Int) -> String = remember(tempUnit) {
         { celsius ->
             when (tempUnit) {
@@ -478,87 +477,95 @@ fun MinimalWeatherContent(
         else -> activeLocation.province.takeIf { it.isNotBlank() }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(bgColor)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .graphicsLayer {
-                alpha = 0.88f + 0.12f * entranceProgress.value
-                translationY = (1f - entranceProgress.value) * 18f
-            }
-    ) {
-        WeatherTopBar(
-            title = headerTitle,
-            subtitle = headerSubtitle,
-            isPickerOpen = showLocationPicker,
-            isRefreshing = isRefreshing,
-            tempUnit = tempUnit,
-            reducedMotion = reducedMotion,
-            onBack = if (showLocationPicker) onCloseLocationPicker else onClose,
-            onTitleClick = if (showLocationPicker) null else onOpenLocationPicker,
-            onToggleTempUnit = onToggleTempUnit,
-            onRefresh = onRefresh
-        )
-
-        HorizontalDivider(thickness = 1.dp, color = outlineColor)
-
-        if (showLocationPicker) {
-            WeatherLocationPickerView(
-                activeLocation = activeLocation,
-                savedCities = savedCities,
-                searchResults = searchResults,
-                searchQuery = searchQuery,
-                isSearchingOnline = isSearchingOnline,
-                hasLocationPermission = hasLocationPermission,
-                onSearchQueryChange = onSearchQueryChange,
-                onSelectLocation = onSelectLocation,
-                onRemoveSavedCity = onRemoveSavedCity,
-                onRequestLocationPermission = onRequestLocationPermission,
-                modifier = Modifier.weight(1f)
+    CompositionLocalProvider(LocalReducedMotion provides reducedMotion) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(bgColor)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            WeatherTopBar(
+                title = headerTitle,
+                subtitle = headerSubtitle,
+                isPickerOpen = showLocationPicker,
+                isRefreshing = isRefreshing,
+                tempUnit = tempUnit,
+                reducedMotion = reducedMotion,
+                onBack = if (showLocationPicker) onCloseLocationPicker else onClose,
+                onTitleClick = if (showLocationPicker) null else onOpenLocationPicker,
+                onToggleTempUnit = onToggleTempUnit,
+                onRefresh = onRefresh
             )
-        } else {
-            when (detailState) {
-                WeatherDetailUiState.Loading -> {
-                    WeatherLoadingPlaceholder(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    )
-                }
 
-                WeatherDetailUiState.Unavailable -> {
-                    WeatherUnavailableView(
-                        onRetry = onRefresh,
-                        onChooseCity = onOpenLocationPicker,
-                        onOpenExternal = onOpenExternalWeather,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    )
-                }
+            HorizontalDivider(thickness = 1.dp, color = outlineColor)
 
-                is WeatherDetailUiState.Ready -> {
-                    WeatherReportBody(
-                        report = detailState.report,
-                        isOfflineFallback = detailState.isOfflineFallback,
-                        showEnableGpsBanner = activeLocation.isCurrentLocation && !hasLocationPermission,
-                        tempUnit = tempUnit,
-                        use24Hour = use24Hour,
-                        hapticFeedback = hapticFeedback,
-                        reducedMotion = reducedMotion,
-                        formatTemp = formatTemp,
+            AnimatedContent(
+                targetState = showLocationPicker,
+                transitionSpec = {
+                    MotionTokens.sheetRise(
+                        entering = targetState,
+                        reducedMotion = reducedMotion
+                    )
+                },
+                label = "WeatherPickerTransition",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) { pickerOpen ->
+                if (pickerOpen) {
+                    WeatherLocationPickerView(
+                        activeLocation = activeLocation,
+                        savedCities = savedCities,
+                        searchResults = searchResults,
+                        searchQuery = searchQuery,
+                        isSearchingOnline = isSearchingOnline,
+                        hasLocationPermission = hasLocationPermission,
+                        onSearchQueryChange = onSearchQueryChange,
+                        onSelectLocation = onSelectLocation,
+                        onRemoveSavedCity = onRemoveSavedCity,
                         onRequestLocationPermission = onRequestLocationPermission,
-                        onOpenLocationPicker = onOpenLocationPicker,
-                        onOpenExternalWeather = onOpenExternalWeather,
-                        fgColor = fgColor,
-                        bgColor = bgColor,
-                        mutedColor = mutedColor,
-                        outlineColor = outlineColor,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxSize()
                     )
+                } else {
+                    when (detailState) {
+                        WeatherDetailUiState.Loading -> {
+                            WeatherLoadingPlaceholder(
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        WeatherDetailUiState.Unavailable -> {
+                            WeatherUnavailableView(
+                                onRetry = onRefresh,
+                                onChooseCity = onOpenLocationPicker,
+                                onOpenExternal = onOpenExternalWeather,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        is WeatherDetailUiState.Ready -> {
+                            WeatherReportBody(
+                                report = detailState.report,
+                                isOfflineFallback = detailState.isOfflineFallback,
+                                showEnableGpsBanner = activeLocation.isCurrentLocation && !hasLocationPermission,
+                                tempUnit = tempUnit,
+                                use24Hour = use24Hour,
+                                hapticFeedback = hapticFeedback,
+                                reducedMotion = reducedMotion,
+                                formatTemp = formatTemp,
+                                onRequestLocationPermission = onRequestLocationPermission,
+                                onOpenLocationPicker = onOpenLocationPicker,
+                                onOpenExternalWeather = onOpenExternalWeather,
+                                fgColor = fgColor,
+                                bgColor = bgColor,
+                                mutedColor = mutedColor,
+                                outlineColor = outlineColor,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -584,20 +591,23 @@ private fun WeatherTopBar(
         id = if (isPickerOpen) R.string.contacts_back else R.string.calc_back
     )
 
-    val refreshAlpha = if (isRefreshing && !reducedMotion) {
-        val infinite = rememberInfiniteTransition(label = "weatherScreenRefreshPulse")
+    val refreshRotation = if (isRefreshing && !reducedMotion) {
+        val infinite = rememberInfiniteTransition(label = "weatherScreenRefreshSpin")
         infinite.animateFloat(
-            initialValue = 1f,
-            targetValue = 0.28f,
+            initialValue = 0f,
+            targetValue = 360f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 620, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
+                animation = tween(durationMillis = 820, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
             ),
-            label = "refreshPulse"
+            label = "refreshSpin"
         ).value
     } else {
-        1f
+        0f
     }
+    val backInteraction = remember { MutableInteractionSource() }
+    val unitInteraction = remember { MutableInteractionSource() }
+    val refreshInteraction = remember { MutableInteractionSource() }
 
     Row(
         modifier = Modifier
@@ -609,8 +619,14 @@ private fun WeatherTopBar(
         Box(
             modifier = Modifier
                 .size(44.dp)
+                .tactilePressScale(backInteraction, reducedMotion)
                 .border(1.dp, fgColor, RoundedCornerShape(0.dp))
-                .clickable(role = Role.Button, onClick = onBack)
+                .clickable(
+                    interactionSource = backInteraction,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClick = onBack
+                )
                 .semantics { contentDescription = backDesc },
             contentAlignment = Alignment.Center
         ) {
@@ -673,8 +689,14 @@ private fun WeatherTopBar(
             Box(
                 modifier = Modifier
                     .size(44.dp)
+                    .tactilePressScale(unitInteraction, reducedMotion)
                     .border(1.dp, fgColor, RoundedCornerShape(0.dp))
-                    .clickable(role = Role.Button, onClick = onToggleTempUnit)
+                    .clickable(
+                        interactionSource = unitInteraction,
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                        onClick = onToggleTempUnit
+                    )
                     .semantics { contentDescription = unitDesc },
                 contentAlignment = Alignment.Center
             ) {
@@ -693,14 +715,22 @@ private fun WeatherTopBar(
             Box(
                 modifier = Modifier
                     .size(44.dp)
+                    .tactilePressScale(refreshInteraction, reducedMotion)
                     .border(1.dp, fgColor, RoundedCornerShape(0.dp))
-                    .clickable(role = Role.Button, onClick = onRefresh)
+                    .clickable(
+                        interactionSource = refreshInteraction,
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                        onClick = onRefresh
+                    )
                     .semantics { contentDescription = refreshDesc },
                 contentAlignment = Alignment.Center
             ) {
                 WeatherRefreshIcon(
-                    color = fgColor.copy(alpha = refreshAlpha),
-                    modifier = Modifier.size(18.dp)
+                    color = fgColor,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer { rotationZ = refreshRotation }
                 )
             }
         }
@@ -1127,6 +1157,21 @@ private fun WeatherHeroSection(
         )
         if (isOfflineFallback) "Offline · $rel" else "Updated $rel"
     }
+    val reducedMotion = LocalReducedMotion.current
+    val accentSweep = remember(report.stationId) {
+        Animatable(if (reducedMotion) 1f else 0.15f)
+    }
+    LaunchedEffect(report.stationId, reducedMotion) {
+        if (reducedMotion) {
+            accentSweep.snapTo(1f)
+        } else {
+            accentSweep.snapTo(0.15f)
+            accentSweep.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 360, easing = MotionTokens.EmphasizedDecel)
+            )
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1138,13 +1183,36 @@ private fun WeatherHeroSection(
             verticalAlignment = Alignment.Top
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = formatTemp(report.snapshot.temperatureC),
-                    style = heroTempStyle,
-                    color = fgColor,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                AnimatedContent(
+                    targetState = formatTemp(report.snapshot.temperatureC),
+                    transitionSpec = {
+                        if (reducedMotion) {
+                            (fadeIn(tween(0)) togetherWith fadeOut(tween(0)))
+                                .using(SizeTransform(clip = false))
+                        } else {
+                            (
+                                slideInVertically(
+                                    animationSpec = tween(220, easing = MotionTokens.EmphasizedDecel),
+                                    initialOffsetY = { h -> (h * 0.28f).toInt() }
+                                ) + fadeIn(tween(150, easing = MotionTokens.EmphasizedDecel))
+                                ).togetherWith(
+                                slideOutVertically(
+                                    animationSpec = tween(150, easing = MotionTokens.EmphasizedAccel),
+                                    targetOffsetY = { h -> -(h * 0.24f).toInt() }
+                                ) + fadeOut(tween(110, easing = MotionTokens.EmphasizedAccel))
+                            ).using(SizeTransform(clip = false))
+                        }
+                    },
+                    label = "WeatherHeroTempRoll"
+                ) { tempText ->
+                    Text(
+                        text = tempText,
+                        style = heroTempStyle,
+                        color = fgColor,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = report.snapshot.condition,
@@ -1261,6 +1329,10 @@ private fun WeatherHeroSection(
             modifier = Modifier
                 .width(42.dp)
                 .height(2.dp)
+                .graphicsLayer {
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                    scaleX = accentSweep.value
+                }
                 .background(fgColor)
         )
     }
@@ -2124,20 +2196,30 @@ private fun WeatherRefreshIcon(color: Color, modifier: Modifier = Modifier) {
 
 @Composable
 private fun WeatherChevronIcon(expanded: Boolean, color: Color, modifier: Modifier = Modifier) {
+    val reducedMotion = LocalReducedMotion.current
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = if (reducedMotion) {
+            tween(0)
+        } else {
+            tween(durationMillis = MotionTokens.MICRO_MS, easing = MotionTokens.EmphasizedDecel)
+        },
+        label = "weatherChevronRotation"
+    )
     Box(
-        modifier = modifier.drawWithCache {
-            val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Square, join = StrokeJoin.Miter)
-            val topY = if (expanded) size.height * 0.68f else size.height * 0.32f
-            val botY = if (expanded) size.height * 0.32f else size.height * 0.68f
-            val path = Path().apply {
-                moveTo(size.width * 0.16f, topY)
-                lineTo(size.width * 0.5f, botY)
-                lineTo(size.width * 0.84f, topY)
+        modifier = modifier
+            .graphicsLayer { rotationZ = rotation }
+            .drawWithCache {
+                val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Square, join = StrokeJoin.Miter)
+                val path = Path().apply {
+                    moveTo(size.width * 0.16f, size.height * 0.32f)
+                    lineTo(size.width * 0.5f, size.height * 0.68f)
+                    lineTo(size.width * 0.84f, size.height * 0.32f)
+                }
+                onDrawBehind {
+                    drawPath(path, color, style = stroke)
+                }
             }
-            onDrawBehind {
-                drawPath(path, color, style = stroke)
-            }
-        }
     )
 }
 
