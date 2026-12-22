@@ -27,3 +27,4 @@ Lcom/example/minimallauncher/DeviceContact;
 Lcom/example/minimallauncher/ContactPhone;
 Lcom/example/minimallauncher/ContactEmail;
 Lcom/example/minimallauncher/ContactSection;
+Lcom/example/minimallauncher/ContactAccount;

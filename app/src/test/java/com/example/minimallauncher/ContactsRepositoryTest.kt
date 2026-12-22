@@ -110,4 +110,28 @@ class ContactsRepositoryTest {
             ContactsRepository.formatEmailTypeLabel(ContactsContract.CommonDataKinds.Email.TYPE_WORK)
         )
     }
+
+    @Test
+    fun resolvesPrimaryGoogleAccountFirstAndFallsBackToDevice() {
+        val resolved = ContactsRepository.resolveWritableAccounts(
+            listOf(
+                "other@whatsapp" to "com.whatsapp",
+                "secondary@gmail.com" to ContactsRepository.GOOGLE_ACCOUNT_TYPE,
+                "primary@gmail.com" to ContactsRepository.GOOGLE_ACCOUNT_TYPE,
+                "primary@gmail.com" to ContactsRepository.GOOGLE_ACCOUNT_TYPE,
+                null to null
+            )
+        )
+
+        assertEquals(3, resolved.size)
+        assertEquals("primary@gmail.com", resolved[0].accountName)
+        assertTrue(resolved[0].isGoogle)
+        assertEquals("secondary@gmail.com", resolved[1].accountName)
+        assertTrue(resolved[2].isDeviceLocal)
+        assertEquals(resolved[0], ContactsRepository.selectPreferredAccount(resolved))
+
+        val offlineOnly = ContactsRepository.resolveWritableAccounts(emptyList())
+        assertEquals(listOf(ContactAccount.DEVICE), offlineOnly)
+        assertEquals(ContactAccount.DEVICE, ContactsRepository.selectPreferredAccount(offlineOnly))
+    }
 }

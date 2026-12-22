@@ -124,7 +124,9 @@ private val ContactDraftSaver = listSaver<ContactDraft?, Any>(
                 draft.phoneType,
                 draft.email,
                 draft.note,
-                draft.pinToHome
+                draft.pinToHome,
+                draft.accountName.orEmpty(),
+                draft.accountType.orEmpty()
             )
         }
     },
@@ -133,6 +135,8 @@ private val ContactDraftSaver = listSaver<ContactDraft?, Any>(
             null
         } else {
             val rawId = (list[0] as? Number)?.toLong() ?: -1L
+            val savedAccName = (list.getOrNull(7) as? String).orEmpty().ifBlank { null }
+            val savedAccType = (list.getOrNull(8) as? String).orEmpty().ifBlank { null }
             ContactDraft(
                 contactId = if (rawId >= 0L) rawId else null,
                 name = list[1] as? String ?: "",
@@ -141,7 +145,9 @@ private val ContactDraftSaver = listSaver<ContactDraft?, Any>(
                     ?: ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE,
                 email = list[4] as? String ?: "",
                 note = list[5] as? String ?: "",
-                pinToHome = list[6] as? Boolean ?: false
+                pinToHome = list[6] as? Boolean ?: false,
+                accountName = savedAccName,
+                accountType = savedAccType
             )
         }
     }
@@ -188,6 +194,9 @@ fun MinimalContactsScreen(
     var hasPromptedReadPermission by rememberSaveable { mutableStateOf(false) }
 
     var contacts by remember { mutableStateOf<List<DeviceContact>>(emptyList()) }
+    var writableAccounts by remember {
+        mutableStateOf(listOf(ContactAccount.DEVICE))
+    }
     var isLoading by remember { mutableStateOf(hasReadPermission) }
     var refreshNonce by remember { mutableIntStateOf(0) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
@@ -231,6 +240,17 @@ fun MinimalContactsScreen(
     }
     val currentSelectedContactState by rememberUpdatedState(currentSelectedContact)
     val currentSelectedNoteState by rememberUpdatedState(selectedContactNote)
+    val currentWritableAccounts by rememberUpdatedState(writableAccounts)
+
+    val newContactDraftForDefaultAccount: () -> ContactDraft = remember {
+        {
+            val preferred = ContactsRepository.selectPreferredAccount(currentWritableAccounts)
+            ContactDraft(
+                accountName = preferred.accountName,
+                accountType = preferred.accountType
+            )
+        }
+    }
 
     val writePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -242,7 +262,7 @@ fun MinimalContactsScreen(
         if (hasWritePermission) {
             when (action) {
                 PendingWriteAction.CREATE -> {
-                    editorDraft = ContactDraft()
+                    editorDraft = newContactDraftForDefaultAccount()
                 }
                 PendingWriteAction.EDIT -> {
                     val target = currentSelectedContactState
@@ -362,10 +382,11 @@ fun MinimalContactsScreen(
         }
     }
 
-    // Load contacts whenever permission is available or data refreshes.
+    // Load contacts & writable Google/Device accounts whenever permission is available or data refreshes.
     LaunchedEffect(hasReadPermission, refreshNonce) {
         if (!hasReadPermission) {
             contacts = emptyList()
+            writableAccounts = listOf(ContactAccount.DEVICE)
             isLoading = false
             return@LaunchedEffect
         }
@@ -373,7 +394,23 @@ fun MinimalContactsScreen(
             isLoading = true
         }
         val loaded = ContactsRepository.loadContacts(context)
+        val accounts = ContactsRepository.loadWritableAccounts(context)
         contacts = loaded
+        writableAccounts = accounts
+        // If editor was opened right before accounts finished loading, upgrade Device default to Google.
+        val currentDraft = editorDraft
+        if (currentDraft != null &&
+            currentDraft.contactId == null &&
+            currentDraft.targetAccount.isDeviceLocal
+        ) {
+            val preferred = ContactsRepository.selectPreferredAccount(accounts)
+            if (preferred.isGoogle) {
+                editorDraft = currentDraft.copy(
+                    accountName = preferred.accountName,
+                    accountType = preferred.accountType
+                )
+            }
+        }
         isLoading = false
     }
 
@@ -391,7 +428,7 @@ fun MinimalContactsScreen(
     LaunchedEffect(startInNewContact) {
         if (startInNewContact) {
             if (ContactsRepository.hasWritePermission(context)) {
-                editorDraft = ContactDraft()
+                editorDraft = newContactDraftForDefaultAccount()
             } else {
                 pendingWriteAction = PendingWriteAction.CREATE
                 runCatching {
@@ -404,10 +441,10 @@ fun MinimalContactsScreen(
         }
     }
 
-    val requestStartCreate: () -> Unit = remember(context, writePermissionLauncher) {
+    val requestStartCreate: () -> Unit = remember(context, writePermissionLauncher, newContactDraftForDefaultAccount) {
         {
             if (ContactsRepository.hasWritePermission(context)) {
-                editorDraft = ContactDraft()
+                editorDraft = newContactDraftForDefaultAccount()
             } else {
                 pendingWriteAction = PendingWriteAction.CREATE
                 runCatching {
@@ -539,6 +576,7 @@ fun MinimalContactsScreen(
         contacts = contacts,
         speedDialContacts = speedDialContacts,
         hasReadPermission = hasReadPermission,
+        writableAccounts = writableAccounts,
         hasPromptedPermission = hasPromptedReadPermission,
         isLoading = isLoading,
         selectedContactId = selectedContactId,
@@ -614,6 +652,7 @@ internal fun MinimalContactsContent(
     speedDialContacts: List<SpeedDialContact>,
     hasReadPermission: Boolean,
     modifier: Modifier = Modifier,
+    writableAccounts: List<ContactAccount> = listOf(ContactAccount.DEVICE),
     hasPromptedPermission: Boolean = false,
     isLoading: Boolean = false,
     selectedContactId: Long? = null,
@@ -738,6 +777,7 @@ internal fun MinimalContactsContent(
                         val draft = editorDraft ?: ContactDraft()
                         ContactEditorView(
                             initialDraft = draft,
+                            writableAccounts = writableAccounts,
                             isSaving = isSaving,
                             onCancel = {
                                 triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -1774,6 +1814,7 @@ private fun ContactDetailView(
 @Composable
 private fun ContactEditorView(
     initialDraft: ContactDraft,
+    writableAccounts: List<ContactAccount>,
     isSaving: Boolean,
     onCancel: () -> Unit,
     onSave: (ContactDraft) -> Unit
@@ -1785,6 +1826,24 @@ private fun ContactEditorView(
     var email by remember(initialDraft) { mutableStateOf(initialDraft.email) }
     var note by remember(initialDraft) { mutableStateOf(initialDraft.note) }
     var pinToHome by remember(initialDraft) { mutableStateOf(initialDraft.pinToHome) }
+    var selectedAccount by remember(initialDraft) {
+        mutableStateOf(
+            if (initialDraft.targetAccount.isGoogle) {
+                initialDraft.targetAccount
+            } else {
+                ContactsRepository.selectPreferredAccount(writableAccounts)
+            }
+        )
+    }
+    var userPickedAccount by remember(initialDraft) { mutableStateOf(false) }
+    LaunchedEffect(writableAccounts) {
+        if (!userPickedAccount && selectedAccount.isDeviceLocal) {
+            val preferred = ContactsRepository.selectPreferredAccount(writableAccounts)
+            if (preferred.isGoogle) {
+                selectedAccount = preferred
+            }
+        }
+    }
     var validationError by remember(initialDraft) { mutableStateOf(false) }
 
     val submit: () -> Unit = {
@@ -1802,7 +1861,9 @@ private fun ContactEditorView(
                     phoneType = phoneType,
                     email = email.trim(),
                     note = note.trim(),
-                    pinToHome = pinToHome
+                    pinToHome = pinToHome,
+                    accountName = selectedAccount.accountName,
+                    accountType = selectedAccount.accountType
                 )
             )
         }
@@ -2007,6 +2068,29 @@ private fun ContactEditorView(
                 keyboardActions = KeyboardActions(onDone = { submit() }),
                 modifier = Modifier.fillMaxWidth()
             )
+
+            if (!isEditing) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DetailSectionLabel(text = stringResource(id = R.string.contacts_save_to_label))
+                    writableAccounts.forEach { account ->
+                        val label = if (account.isGoogle) {
+                            stringResource(id = R.string.contacts_account_google, account.accountName.orEmpty())
+                        } else {
+                            stringResource(id = R.string.contacts_account_device)
+                        }
+                        val isSelected = selectedAccount == account
+                        MonoOutlineButton(
+                            label = if (isSelected) "✓ $label" else label,
+                            inverted = isSelected,
+                            onClick = {
+                                userPickedAccount = true
+                                selectedAccount = account
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
 
             if (!isEditing && phone.isNotBlank()) {
                 MonoOutlineButton(

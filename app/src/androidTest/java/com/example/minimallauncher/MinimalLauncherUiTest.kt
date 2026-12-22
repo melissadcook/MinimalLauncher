@@ -331,6 +331,10 @@ class MinimalLauncherUiTest {
                     contacts = sampleContacts,
                     speedDialContacts = pinnedContacts,
                     hasReadPermission = true,
+                    writableAccounts = listOf(
+                        ContactAccount("user@gmail.com", ContactsRepository.GOOGLE_ACCOUNT_TYPE),
+                        ContactAccount.DEVICE
+                    ),
                     selectedContactId = selectedId,
                     editorDraft = editorDraft,
                     hapticFeedback = false,
@@ -384,6 +388,9 @@ class MinimalLauncherUiTest {
         composeRule.onNodeWithContentDescription("Clear search").performClick()
         composeRule.onNodeWithText("+ New").performClick()
         composeRule.onNodeWithText("New Contact").assertIsDisplayed()
+        composeRule.onNodeWithText("✓ Google · user@gmail.com").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Device Only").performScrollTo().performClick()
+        composeRule.onNodeWithText("✓ Device Only").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Cancel").performClick()
         composeRule.onNodeWithContentDescription("Back to Home").performClick()
         assertTrue(closed)

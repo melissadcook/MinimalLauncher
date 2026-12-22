@@ -208,6 +208,9 @@
     <string name="contacts_phone_work">Work</string>
     <string name="contacts_phone_other">Other</string>
     <string name="contacts_pin_after_save">Pin to Home Speed Dial</string>
+    <string name="contacts_save_to_label">Save &amp; Sync To</string>
+    <string name="contacts_account_google">Google · %1$s</string>
+    <string name="contacts_account_device">Device Only</string>
     <string name="contacts_name_required">Enter a name or phone number</string>
     <string name="contacts_open_in_system">Open in System</string>
     <string name="contacts_write_permission_fallback">Opening system Contacts…</string>

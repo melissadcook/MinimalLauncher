@@ -66,6 +66,22 @@ data class ContactSection(
 )
 
 @Immutable
+data class ContactAccount(
+    val accountName: String?,
+    val accountType: String?
+) {
+    val isGoogle: Boolean
+        get() = accountType == ContactsRepository.GOOGLE_ACCOUNT_TYPE && !accountName.isNullOrBlank()
+
+    val isDeviceLocal: Boolean
+        get() = accountType.isNullOrBlank() || accountName.isNullOrBlank()
+
+    companion object {
+        val DEVICE = ContactAccount(accountName = null, accountType = null)
+    }
+}
+
+@Immutable
 data class ContactDraft(
     val contactId: Long? = null,
     val name: String = "",
@@ -73,8 +89,17 @@ data class ContactDraft(
     val phoneType: Int = ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE,
     val email: String = "",
     val note: String = "",
-    val pinToHome: Boolean = false
-)
+    val pinToHome: Boolean = false,
+    val accountName: String? = null,
+    val accountType: String? = null
+) {
+    val targetAccount: ContactAccount
+        get() = if (!accountName.isNullOrBlank() && !accountType.isNullOrBlank()) {
+            ContactAccount(accountName = accountName, accountType = accountType)
+        } else {
+            ContactAccount.DEVICE
+        }
+}
 
 enum class ContactsFilter {
     ALL,
@@ -88,6 +113,7 @@ enum class ContactsFilter {
  */
 object ContactsRepository {
 
+    const val GOOGLE_ACCOUNT_TYPE = "com.google"
     const val MAX_NAME_LENGTH = 80
     const val MAX_PHONE_LENGTH = 36
     const val MAX_EMAIL_LENGTH = 100
@@ -297,6 +323,64 @@ object ContactsRepository {
         }.getOrDefault("")
     }
 
+    /**
+     * Discovers writable Google accounts already synced with ContactsProvider (no GET_ACCOUNTS
+     * permission needed), ordered by most contacts first, plus local [ContactAccount.DEVICE].
+     */
+    suspend fun loadWritableAccounts(context: Context): List<ContactAccount> =
+        withContext(Dispatchers.IO) {
+            if (!hasReadPermission(context)) return@withContext listOf(ContactAccount.DEVICE)
+            val resolver = context.applicationContext.contentResolver
+            val discovered = ArrayList<Pair<String?, String?>>()
+
+            // 1. Existing writable RawContacts (frequency reflects the user's primary account).
+            runCatching {
+                val projection = arrayOf(
+                    ContactsContract.RawContacts.ACCOUNT_NAME,
+                    ContactsContract.RawContacts.ACCOUNT_TYPE
+                )
+                resolver.query(
+                    ContactsContract.RawContacts.CONTENT_URI,
+                    projection,
+                    "${ContactsContract.RawContacts.DELETED} = 0 AND " +
+                        "${ContactsContract.RawContacts.RAW_CONTACT_IS_READ_ONLY} = 0",
+                    null,
+                    null
+                )?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_NAME)
+                    val typeIdx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
+                    if (nameIdx < 0 || typeIdx < 0) return@use
+                    while (cursor.moveToNext()) {
+                        discovered.add(cursor.getString(nameIdx) to cursor.getString(typeIdx))
+                    }
+                }
+            }
+
+            // 2. ContactsContract.Settings also lists configured Google sync accounts even if empty.
+            runCatching {
+                val projection = arrayOf(
+                    ContactsContract.Settings.ACCOUNT_NAME,
+                    ContactsContract.Settings.ACCOUNT_TYPE
+                )
+                resolver.query(
+                    ContactsContract.Settings.CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.Settings.ACCOUNT_NAME)
+                    val typeIdx = cursor.getColumnIndex(ContactsContract.Settings.ACCOUNT_TYPE)
+                    if (nameIdx < 0 || typeIdx < 0) return@use
+                    while (cursor.moveToNext()) {
+                        discovered.add(cursor.getString(nameIdx) to cursor.getString(typeIdx))
+                    }
+                }
+            }
+
+            resolveWritableAccounts(discovered)
+        }
+
     suspend fun createContact(context: Context, draft: ContactDraft): Boolean = withContext(Dispatchers.IO) {
         if (!hasWritePermission(context)) return@withContext false
         val cleanName = sanitizeName(draft.name)
@@ -307,15 +391,50 @@ object ContactsRepository {
             return@withContext false
         }
 
-        runCatching {
+        val targetAccount = draft.targetAccount
+        val inserted = insertRawContact(
+            context = context,
+            account = targetAccount,
+            name = cleanName.ifEmpty { cleanPhone },
+            phone = cleanPhone,
+            phoneType = draft.phoneType,
+            email = cleanEmail,
+            note = cleanNote
+        )
+        if (inserted) return@withContext true
+
+        // Fallback to Device-local if inserting into a synced account was blocked by policy.
+        if (!targetAccount.isDeviceLocal) {
+            return@withContext insertRawContact(
+                context = context,
+                account = ContactAccount.DEVICE,
+                name = cleanName.ifEmpty { cleanPhone },
+                phone = cleanPhone,
+                phoneType = draft.phoneType,
+                email = cleanEmail,
+                note = cleanNote
+            )
+        }
+        false
+    }
+
+    private fun insertRawContact(
+        context: Context,
+        account: ContactAccount,
+        name: String,
+        phone: String,
+        phoneType: Int,
+        email: String,
+        note: String
+    ): Boolean {
+        return runCatching {
             val ops = ArrayList<ContentProviderOperation>(5)
             ops.add(
                 ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
-                    .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, null)
-                    .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, null)
+                    .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, account.accountType)
+                    .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, account.accountName)
                     .build()
             )
-            val finalName = cleanName.ifEmpty { cleanPhone }
             ops.add(
                 ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                     .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
@@ -323,10 +442,10 @@ object ContactsRepository {
                         ContactsContract.Data.MIMETYPE,
                         ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE
                     )
-                    .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, finalName)
+                    .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, name)
                     .build()
             )
-            if (cleanPhone.isNotEmpty()) {
+            if (phone.isNotEmpty()) {
                 ops.add(
                     ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                         .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
@@ -334,12 +453,12 @@ object ContactsRepository {
                             ContactsContract.Data.MIMETYPE,
                             ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE
                         )
-                        .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, cleanPhone)
-                        .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, draft.phoneType)
+                        .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, phone)
+                        .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, phoneType)
                         .build()
                 )
             }
-            if (cleanEmail.isNotEmpty()) {
+            if (email.isNotEmpty()) {
                 ops.add(
                     ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                         .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
@@ -347,7 +466,7 @@ object ContactsRepository {
                             ContactsContract.Data.MIMETYPE,
                             ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE
                         )
-                        .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, cleanEmail)
+                        .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, email)
                         .withValue(
                             ContactsContract.CommonDataKinds.Email.TYPE,
                             ContactsContract.CommonDataKinds.Email.TYPE_HOME
@@ -355,7 +474,7 @@ object ContactsRepository {
                         .build()
                 )
             }
-            if (cleanNote.isNotEmpty()) {
+            if (note.isNotEmpty()) {
                 ops.add(
                     ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                         .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
@@ -363,7 +482,7 @@ object ContactsRepository {
                             ContactsContract.Data.MIMETYPE,
                             ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE
                         )
-                        .withValue(ContactsContract.CommonDataKinds.Note.NOTE, cleanNote)
+                        .withValue(ContactsContract.CommonDataKinds.Note.NOTE, note)
                         .build()
                 )
             }
@@ -585,6 +704,27 @@ object ContactsRepository {
     }
 
     // ---- Pure, unit-testable helpers ----
+
+    fun resolveWritableAccounts(
+        rawAccountPairs: List<Pair<String?, String?>>
+    ): List<ContactAccount> {
+        val countsByEmail = LinkedHashMap<String, Int>()
+        for ((rawName, rawType) in rawAccountPairs) {
+            val type = rawType?.trim().orEmpty()
+            val name = rawName?.trim().orEmpty()
+            if (type == GOOGLE_ACCOUNT_TYPE && name.isNotEmpty()) {
+                countsByEmail[name] = (countsByEmail[name] ?: 0) + 1
+            }
+        }
+        val googleAccounts = countsByEmail.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+            .map { ContactAccount(accountName = it.key, accountType = GOOGLE_ACCOUNT_TYPE) }
+
+        return googleAccounts + ContactAccount.DEVICE
+    }
+
+    fun selectPreferredAccount(accounts: List<ContactAccount>): ContactAccount =
+        accounts.firstOrNull { it.isGoogle } ?: ContactAccount.DEVICE
 
     fun filterContacts(
         contacts: List<DeviceContact>,
