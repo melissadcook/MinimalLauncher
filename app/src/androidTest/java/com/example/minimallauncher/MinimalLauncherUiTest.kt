@@ -511,4 +511,130 @@ class MinimalLauncherUiTest {
         composeRule.onNodeWithContentDescription("Back to Home").performClick()
         assertTrue(closed)
     }
+
+    @Test
+    fun minimalCalendarFiltersFamilyEventsOpensDetailProtectsDeleteAndCreatesEvent() {
+        val today = java.time.LocalDate.of(2026, 12, 21)
+        val month = java.time.YearMonth.of(2026, 12)
+        val zone = java.time.ZoneId.systemDefault()
+        val familyCal = DeviceCalendar(
+            id = 1L,
+            displayName = "Family",
+            accountName = "family@gmail.com",
+            accountType = CalendarRepository.GOOGLE_ACCOUNT_TYPE,
+            isPrimary = false,
+            isWritable = true,
+            isVisible = true
+        )
+        val personalCal = DeviceCalendar(
+            id = 2L,
+            displayName = "Personal",
+            accountName = "user@gmail.com",
+            accountType = CalendarRepository.GOOGLE_ACCOUNT_TYPE,
+            isPrimary = true,
+            isWritable = true,
+            isVisible = true
+        )
+
+        val startDinner = java.time.ZonedDateTime.of(today, java.time.LocalTime.of(18, 0), zone).toInstant().toEpochMilli()
+        val endDinner = java.time.ZonedDateTime.of(today, java.time.LocalTime.of(19, 30), zone).toInstant().toEpochMilli()
+        val familyEvent = CalendarEventItem(
+            instanceId = 101L,
+            eventId = 11L,
+            calendarId = 1L,
+            calendarName = "Family",
+            isFamilyCalendar = true,
+            isCalendarWritable = true,
+            title = "Family Dinner",
+            description = "Tacos at Grandma's",
+            location = "123 Maple St",
+            startMillis = startDinner,
+            endMillis = endDinner,
+            allDay = false,
+            reminderMinutes = 30
+        )
+        val personalEvent = CalendarEventItem(
+            instanceId = 102L,
+            eventId = 12L,
+            calendarId = 2L,
+            calendarName = "Personal",
+            isFamilyCalendar = false,
+            isCalendarWritable = true,
+            title = "Dentist Checkup",
+            description = "",
+            location = "",
+            startMillis = startDinner - 3_600_000L,
+            endMillis = startDinner - 1_800_000L,
+            allDay = false
+        )
+
+        var filterCalId by mutableStateOf<Long?>(null)
+        var selectedEvent by mutableStateOf<CalendarEventItem?>(null)
+        var editorDraft by mutableStateOf<EventDraft?>(null)
+        var deletedId: Long? = null
+        var savedTitle: String? = null
+        var savedCalId: Long? = null
+        var closed = false
+
+        composeRule.setContent {
+            MinimalLauncherTheme(darkTheme = true) {
+                MinimalCalendarContent(
+                    today = today,
+                    visibleMonth = month,
+                    selectedDate = today,
+                    calendars = listOf(familyCal, personalCal),
+                    events = listOf(familyEvent, personalEvent),
+                    filterCalendarId = filterCalId,
+                    selectedEvent = selectedEvent,
+                    editorDraft = editorDraft,
+                    preferredCalendarId = null,
+                    hasReadPermission = true,
+                    isLoading = false,
+                    noticeText = null,
+                    use24Hour = false,
+                    reducedMotion = true,
+                    onSelectFilterCalendar = { filterCalId = it },
+                    onSelectEvent = { selectedEvent = it },
+                    onClearSelectedEvent = { selectedEvent = null },
+                    onStartNewEvent = { editorDraft = EventDraft(date = it) },
+                    onDismissEditor = { editorDraft = null },
+                    onSaveEvent = { draft, calId ->
+                        savedTitle = draft.title
+                        savedCalId = calId
+                        editorDraft = null
+                    },
+                    onDeleteEvent = { deletedId = it.eventId },
+                    onClose = { closed = true }
+                )
+            }
+        }
+
+        // Verify both events display, then filter by Family calendar
+        composeRule.onNodeWithText("Family Dinner").assertIsDisplayed()
+        composeRule.onNodeWithText("Dentist Checkup").assertIsDisplayed()
+        composeRule.onNodeWithText("Family").performClick()
+        composeRule.onNodeWithText("Family Dinner").assertIsDisplayed()
+        composeRule.onNodeWithText("Dentist Checkup").assertDoesNotExist()
+
+        // Open event detail & test two-tap delete protection
+        composeRule.onNodeWithText("Family Dinner").performClick()
+        composeRule.onNodeWithText("Tacos at Grandma's").assertIsDisplayed()
+        composeRule.onNodeWithText("Delete Event").performScrollTo().performClick()
+        assertEquals(null, deletedId)
+        composeRule.onNodeWithText("Tap again to delete").performScrollTo().performClick()
+        assertEquals(11L, deletedId)
+        composeRule.onNodeWithContentDescription("Back").performClick()
+
+        // Open New Event editor: defaults to Family Google calendar
+        composeRule.onNodeWithText("+ New").performClick()
+        composeRule.onNodeWithText("✓ Family").assertIsDisplayed()
+        composeRule.onNodeWithText("Dinner, Dentist, Practice…").performTextInput("Hockey Game")
+        composeRule.onNodeWithText("Save Event").performScrollTo().performClick()
+        assertEquals("Hockey Game", savedTitle)
+        assertEquals(1L, savedCalId)
+
+        // Close calendar
+        composeRule.onNodeWithContentDescription("Back to Home").performClick()
+        assertTrue(closed)
+    }
 }

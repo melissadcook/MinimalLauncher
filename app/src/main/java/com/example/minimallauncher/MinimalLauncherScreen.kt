@@ -209,6 +209,8 @@ fun MinimalLauncherScreen(
     var showContacts by rememberSaveable { mutableStateOf(false) }
     var contactsStartInNew by rememberSaveable { mutableStateOf(false) }
     var showWeather by rememberSaveable { mutableStateOf(false) }
+    var showCalendar by rememberSaveable { mutableStateOf(false) }
+    var calendarStartInNew by rememberSaveable { mutableStateOf(false) }
 
     val effectiveDarkTheme = settings.resolveDarkTheme(isSystemInDarkTheme())
     val effectiveReducedMotion = settings.reducedMotion || systemReducedMotion
@@ -265,11 +267,15 @@ fun MinimalLauncherScreen(
                         showContacts = false
                         contactsStartInNew = false
                         showWeather = false
+                        showCalendar = false
+                        calendarStartInNew = false
                         showCalculator = true
                     }
                     LauncherApp.CONTACTS -> {
                         showCalculator = false
                         showWeather = false
+                        showCalendar = false
+                        calendarStartInNew = false
                         contactsStartInNew = false
                         showContacts = true
                     }
@@ -277,7 +283,17 @@ fun MinimalLauncherScreen(
                         showCalculator = false
                         showContacts = false
                         contactsStartInNew = false
+                        showCalendar = false
+                        calendarStartInNew = false
                         showWeather = true
+                    }
+                    LauncherApp.CALENDAR -> {
+                        showCalculator = false
+                        showContacts = false
+                        contactsStartInNew = false
+                        showWeather = false
+                        calendarStartInNew = false
+                        showCalendar = true
                     }
                     else -> {
                         launchingApp = app
@@ -470,6 +486,8 @@ fun MinimalLauncherScreen(
                 showCalculator = false
                 showContacts = false
                 contactsStartInNew = false
+                showCalendar = false
+                calendarStartInNew = false
                 showWeather = true
             }
         }
@@ -510,6 +528,8 @@ fun MinimalLauncherScreen(
             showContacts = false
             contactsStartInNew = false
             showWeather = false
+            showCalendar = false
+            calendarStartInNew = false
             speedDialSheetModeName = null
             shortcutSheetAppName = null
             showCustomizationSheet = false
@@ -723,7 +743,7 @@ fun MinimalLauncherScreen(
     }
 
     val effectiveEntranceTrigger = if (effectiveReducedMotion) 0 else entranceTrigger
-    val isHomeActive = isScreenResumed && !showCalculator && !showContacts && !showWeather
+    val isHomeActive = isScreenResumed && !showCalculator && !showContacts && !showWeather && !showCalendar
 
     Box(modifier = modifier.fillMaxSize()) {
         MinimalLauncherContent(
@@ -864,6 +884,45 @@ fun MinimalLauncherScreen(
                 modifier = Modifier.fillMaxSize()
             )
         }
+
+        if (showCalendar) {
+            val use24HourCalendar = settings.resolve24HourFormat(DateFormat.is24HourFormat(context))
+            MinimalCalendarScreen(
+                use24Hour = use24HourCalendar,
+                hapticFeedback = settings.hapticFeedback,
+                reducedMotion = effectiveReducedMotion,
+                startInNewEvent = calendarStartInNew,
+                onOpenLocationInMaps = { query ->
+                    if (canLaunchNow()) {
+                        if (!AppLauncher.launchMapsQuery(context, query)) {
+                            showSnackbar(
+                                resources.getString(
+                                    R.string.app_not_available,
+                                    resources.getString(R.string.app_maps)
+                                )
+                            )
+                        }
+                    }
+                },
+                onOpenSystemCalendar = {
+                    if (canLaunchNow()) {
+                        if (!onLaunchApp(LauncherApp.CALENDAR, null)) {
+                            showSnackbar(
+                                resources.getString(
+                                    R.string.app_not_available,
+                                    resources.getString(R.string.app_calendar)
+                                )
+                            )
+                        }
+                    }
+                },
+                onClose = {
+                    showCalendar = false
+                    calendarStartInNew = false
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 
     val activeShortcutApp = shortcutSheetApp
@@ -905,6 +964,11 @@ fun MinimalLauncherScreen(
                     onLaunchApp(LauncherApp.WEATHER, null)
                 }
             },
+            onOpenSystemCalendar = {
+                runShortcutLaunch(LauncherApp.CALENDAR) {
+                    onLaunchApp(LauncherApp.CALENDAR, null)
+                }
+            },
             onNewMessage = {
                 runShortcutLaunch(LauncherApp.TEXT_MESSAGES) {
                     AppLauncher.launchNewMessage(context)
@@ -940,14 +1004,24 @@ fun MinimalLauncherScreen(
                 toggleFlashlight()
             },
             onNewCalendarEvent = {
-                runShortcutLaunch(LauncherApp.CALENDAR) {
-                    AppLauncher.launchNewCalendarEvent(context)
-                }
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                shortcutSheetAppName = null
+                showCalculator = false
+                showContacts = false
+                contactsStartInNew = false
+                showWeather = false
+                calendarStartInNew = true
+                showCalendar = true
             },
             onOpenCalendarToday = {
-                runShortcutLaunch(LauncherApp.CALENDAR) {
-                    AppLauncher.launchCalendarToday(context)
-                }
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                shortcutSheetAppName = null
+                showCalculator = false
+                showContacts = false
+                contactsStartInNew = false
+                showWeather = false
+                calendarStartInNew = false
+                showCalendar = true
             },
             onRefreshWeather = {
                 triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)

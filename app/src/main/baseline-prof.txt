@@ -19,6 +19,8 @@ HSPLcom/example/minimallauncher/MinimalContactsScreenKt;->**(**)**
 HSPLcom/example/minimallauncher/CanadianCitiesCatalog;->**(**)**
 HSPLcom/example/minimallauncher/WeatherLocationsRepository;->**(**)**
 HSPLcom/example/minimallauncher/MinimalWeatherScreenKt;->**(**)**
+HSPLcom/example/minimallauncher/CalendarRepository;->**(**)**
+HSPLcom/example/minimallauncher/MinimalCalendarScreenKt;->**(**)**
 Lcom/example/minimallauncher/MainActivity;
 Lcom/example/minimallauncher/LauncherSettings;
 Lcom/example/minimallauncher/LauncherApp;
@@ -37,3 +39,7 @@ Lcom/example/minimallauncher/ContactPhone;
 Lcom/example/minimallauncher/ContactEmail;
 Lcom/example/minimallauncher/ContactSection;
 Lcom/example/minimallauncher/ContactAccount;
+Lcom/example/minimallauncher/DeviceCalendar;
+Lcom/example/minimallauncher/CalendarEventItem;
+Lcom/example/minimallauncher/EventAttendee;
+Lcom/example/minimallauncher/EventDraft;

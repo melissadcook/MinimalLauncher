@@ -62,6 +62,7 @@ fun AppShortcutsSheet(
     onOpenSystemCalculator: () -> Unit = {},
     onOpenSystemContacts: () -> Unit = {},
     onOpenSystemWeather: () -> Unit = {},
+    onOpenSystemCalendar: () -> Unit = {},
     onNewMessage: () -> Unit,
     onOpenKeypad: () -> Unit,
     onNewContact: () -> Unit,
@@ -289,12 +290,16 @@ fun AppShortcutsSheet(
 
                 LauncherApp.CALENDAR -> {
                     ShortcutActionRow(
+                        title = stringResource(id = R.string.shortcut_calendar_today),
+                        onClick = onOpenCalendarToday
+                    )
+                    ShortcutActionRow(
                         title = stringResource(id = R.string.shortcut_new_event),
                         onClick = onNewCalendarEvent
                     )
                     ShortcutActionRow(
-                        title = stringResource(id = R.string.shortcut_calendar_today),
-                        onClick = onOpenCalendarToday
+                        title = stringResource(id = R.string.shortcut_open_system_calendar),
+                        onClick = onOpenSystemCalendar
                     )
                 }
 
