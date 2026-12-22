@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import com.example.minimallauncher.ui.theme.MinimalLauncherTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -293,6 +294,97 @@ class MinimalLauncherUiTest {
         composeRule.onNodeWithText("Can't divide by 0").assertIsDisplayed()
 
         // Back button closes calculator
+        composeRule.onNodeWithContentDescription("Back to Home").performClick()
+        assertTrue(closed)
+    }
+
+    @Test
+    fun minimalContactsSearchesOpensDetailPinsAndProtectsDelete() {
+        val sampleContacts = listOf(
+            DeviceContact(
+                contactId = 1L,
+                lookupKey = "k1",
+                displayName = "Alex Mercer",
+                phones = listOf(ContactPhone("(306) 555-0142", "3065550142", "Mobile")),
+                emails = listOf(ContactEmail("alex@example.com", "Work")),
+                note = "Neighbor next door",
+                starred = true
+            ),
+            DeviceContact(
+                contactId = 2L,
+                lookupKey = "k2",
+                displayName = "Mom",
+                phones = listOf(ContactPhone("(306) 555-0199", "3065550199", "Mobile"))
+            )
+        )
+
+        var selectedId by mutableStateOf<Long?>(null)
+        var editorDraft by mutableStateOf<ContactDraft?>(null)
+        var pinnedContacts by mutableStateOf(emptyList<SpeedDialContact>())
+        var calledPhone: String? = null
+        var deletedId: Long? = null
+        var closed = false
+
+        composeRule.setContent {
+            MinimalLauncherTheme(darkTheme = true) {
+                MinimalContactsContent(
+                    contacts = sampleContacts,
+                    speedDialContacts = pinnedContacts,
+                    hasReadPermission = true,
+                    selectedContactId = selectedId,
+                    editorDraft = editorDraft,
+                    hapticFeedback = false,
+                    reducedMotion = true,
+                    onSelectContact = { selectedId = it.contactId },
+                    onClearSelectedContact = { selectedId = null },
+                    onStartCreateContact = { editorDraft = ContactDraft() },
+                    onDismissEditor = { editorDraft = null },
+                    onCallNumber = { _, number -> calledPhone = number },
+                    onTogglePinToHome = { name, phone ->
+                        pinnedContacts = SpeedDialRepository.addContact(pinnedContacts, name, phone)
+                    },
+                    onDeleteContact = { deletedId = it.contactId },
+                    onClose = { closed = true }
+                )
+            }
+        }
+
+        // Verify list & Favorites filter
+        composeRule.onNodeWithText("Alex Mercer").assertIsDisplayed()
+        composeRule.onNodeWithText("Mom").assertIsDisplayed()
+        composeRule.onNodeWithText("Favorites (1)").performClick()
+        composeRule.onNodeWithText("Alex Mercer").assertIsDisplayed()
+        composeRule.onNodeWithText("Mom").assertDoesNotExist()
+        composeRule.onNodeWithText("All (2)").performClick()
+
+        // Search by digits matches Alex Mercer
+        composeRule.onNodeWithText("Search name or number…").performTextInput("0142")
+        composeRule.onNodeWithText("Alex Mercer").assertIsDisplayed()
+        composeRule.onNodeWithText("Mom").assertDoesNotExist()
+
+        // Open detail screen
+        composeRule.onNodeWithText("Alex Mercer").performClick()
+        composeRule.onNodeWithText("Neighbor next door").assertIsDisplayed()
+
+        // Call & Pin to Home
+        composeRule.onNodeWithText("Call").performClick()
+        assertEquals("(306) 555-0142", calledPhone)
+
+        composeRule.onNodeWithText("Pin to Home").performClick()
+        composeRule.onNodeWithText("Pinned on Home").assertIsDisplayed()
+
+        // Two-tap delete protection
+        composeRule.onNodeWithText("Delete Contact").performScrollTo().performClick()
+        assertEquals(null, deletedId)
+        composeRule.onNodeWithText("Tap again to delete").performScrollTo().performClick()
+        assertEquals(1L, deletedId)
+
+        // Back to list, clear search, back to home
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.onNodeWithContentDescription("Clear search").performClick()
+        composeRule.onNodeWithText("+ New").performClick()
+        composeRule.onNodeWithText("New Contact").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Cancel").performClick()
         composeRule.onNodeWithContentDescription("Back to Home").performClick()
         assertTrue(closed)
     }

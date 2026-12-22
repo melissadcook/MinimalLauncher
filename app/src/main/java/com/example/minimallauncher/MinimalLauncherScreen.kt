@@ -207,6 +207,8 @@ fun MinimalLauncherScreen(
     var calculatorState by rememberSaveable(stateSaver = CalculatorStateSaver) {
         mutableStateOf(CalculatorState())
     }
+    var showContacts by rememberSaveable { mutableStateOf(false) }
+    var contactsStartInNew by rememberSaveable { mutableStateOf(false) }
 
     val effectiveDarkTheme = settings.resolveDarkTheme(isSystemInDarkTheme())
     val effectiveReducedMotion = settings.reducedMotion || systemReducedMotion
@@ -259,17 +261,27 @@ fun MinimalLauncherScreen(
         { app, bounds ->
             if (canLaunchNow()) {
                 triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                if (app == LauncherApp.CALCULATOR) {
-                    showCalculator = true
-                } else {
-                    launchingApp = app
-                    val launched = onLaunchApp(app, buildClipRevealOptions(view, bounds))
-                    if (!launched) {
-                        launchingApp = null
-                        shakeCounter += 1
-                        shakeEvent = app to shakeCounter
-                        val appLabel = resources.getString(app.labelRes)
-                        showSnackbar(resources.getString(R.string.app_not_available, appLabel))
+                when (app) {
+                    LauncherApp.CALCULATOR -> {
+                        showContacts = false
+                        contactsStartInNew = false
+                        showCalculator = true
+                    }
+                    LauncherApp.CONTACTS -> {
+                        showCalculator = false
+                        contactsStartInNew = false
+                        showContacts = true
+                    }
+                    else -> {
+                        launchingApp = app
+                        val launched = onLaunchApp(app, buildClipRevealOptions(view, bounds))
+                        if (!launched) {
+                            launchingApp = null
+                            shakeCounter += 1
+                            shakeEvent = app to shakeCounter
+                            val appLabel = resources.getString(app.labelRes)
+                            showSnackbar(resources.getString(R.string.app_not_available, appLabel))
+                        }
                     }
                 }
             }
@@ -297,23 +309,59 @@ fun MinimalLauncherScreen(
         }
     }
 
-    val callContact: (SpeedDialContact) -> Unit = remember(context, resources, triggerHaptic, showSnackbar) {
-        { contact ->
+    val callPhoneNumber: (String, String) -> Unit = remember(context, resources, triggerHaptic, showSnackbar) {
+        { displayName, phoneNumber ->
             if (canLaunchNow()) {
                 triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                if (!SpeedDialLauncher.openDialer(context, contact.phoneNumber)) {
-                    showSnackbar(resources.getString(R.string.speed_dial_contact_unavailable, contact.name))
+                if (!SpeedDialLauncher.openDialer(context, phoneNumber)) {
+                    showSnackbar(resources.getString(R.string.speed_dial_contact_unavailable, displayName))
                 }
             }
         }
     }
 
-    val messageContact: (SpeedDialContact) -> Unit = remember(context, resources, triggerHaptic, showSnackbar) {
-        { contact ->
+    val messagePhoneNumber: (String, String) -> Unit = remember(context, resources, triggerHaptic, showSnackbar) {
+        { displayName, phoneNumber ->
             if (canLaunchNow()) {
                 triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                if (!SpeedDialLauncher.openMessages(context, contact.phoneNumber)) {
-                    showSnackbar(resources.getString(R.string.speed_dial_contact_unavailable, contact.name))
+                if (!SpeedDialLauncher.openMessages(context, phoneNumber)) {
+                    showSnackbar(resources.getString(R.string.speed_dial_contact_unavailable, displayName))
+                }
+            }
+        }
+    }
+
+    val callContact: (SpeedDialContact) -> Unit = remember(callPhoneNumber) {
+        { contact -> callPhoneNumber(contact.name, contact.phoneNumber) }
+    }
+
+    val messageContact: (SpeedDialContact) -> Unit = remember(messagePhoneNumber) {
+        { contact -> messagePhoneNumber(contact.name, contact.phoneNumber) }
+    }
+
+    val togglePinToHome: (String, String) -> Unit = remember(context, resources, showSnackbar, speedDialContacts) {
+        { name, phoneNumber ->
+            val normalized = SpeedDialRepository.normalizePhoneNumber(phoneNumber)
+            if (normalized.isNotEmpty()) {
+                val existing = speedDialContacts.firstOrNull {
+                    SpeedDialRepository.normalizePhoneNumber(it.phoneNumber) == normalized
+                }
+                val updated = if (existing != null) {
+                    SpeedDialRepository.removeContact(speedDialContacts, existing.id)
+                } else if (speedDialContacts.size >= SpeedDialRepository.MAX_CONTACTS) {
+                    showSnackbar(
+                        resources.getString(
+                            R.string.speed_dial_max_reached,
+                            SpeedDialRepository.MAX_CONTACTS
+                        )
+                    )
+                    speedDialContacts
+                } else {
+                    SpeedDialRepository.addContact(speedDialContacts, name, phoneNumber)
+                }
+                if (updated !== speedDialContacts) {
+                    speedDialContacts = updated
+                    SpeedDialRepository.save(context, updated)
                 }
             }
         }
@@ -472,6 +520,8 @@ fun MinimalLauncherScreen(
     LaunchedEffect(homePressSignal) {
         if (homePressSignal > 0) {
             showCalculator = false
+            showContacts = false
+            contactsStartInNew = false
             speedDialSheetModeName = null
             shortcutSheetAppName = null
             showCustomizationSheet = false
@@ -685,7 +735,7 @@ fun MinimalLauncherScreen(
     }
 
     val effectiveEntranceTrigger = if (effectiveReducedMotion) 0 else entranceTrigger
-    val isHomeActive = isScreenResumed && !showCalculator
+    val isHomeActive = isScreenResumed && !showCalculator && !showContacts
 
     Box(modifier = modifier.fillMaxSize()) {
         MinimalLauncherContent(
@@ -760,6 +810,35 @@ fun MinimalLauncherScreen(
                 modifier = Modifier.fillMaxSize()
             )
         }
+
+        if (showContacts) {
+            MinimalContactsScreen(
+                speedDialContacts = speedDialContacts,
+                hapticFeedback = settings.hapticFeedback,
+                reducedMotion = effectiveReducedMotion,
+                startInNewContact = contactsStartInNew,
+                onCallNumber = callPhoneNumber,
+                onMessageNumber = messagePhoneNumber,
+                onTogglePinToHome = togglePinToHome,
+                onOpenSystemContacts = {
+                    if (canLaunchNow()) {
+                        if (!onLaunchApp(LauncherApp.CONTACTS, null)) {
+                            showSnackbar(
+                                resources.getString(
+                                    R.string.app_not_available,
+                                    resources.getString(R.string.app_contacts)
+                                )
+                            )
+                        }
+                    }
+                },
+                onClose = {
+                    showContacts = false
+                    contactsStartInNew = false
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 
     val activeShortcutApp = shortcutSheetApp
@@ -791,6 +870,11 @@ fun MinimalLauncherScreen(
                     onLaunchApp(LauncherApp.CALCULATOR, null)
                 }
             },
+            onOpenSystemContacts = {
+                runShortcutLaunch(LauncherApp.CONTACTS) {
+                    onLaunchApp(LauncherApp.CONTACTS, null)
+                }
+            },
             onNewMessage = {
                 runShortcutLaunch(LauncherApp.TEXT_MESSAGES) {
                     AppLauncher.launchNewMessage(context)
@@ -802,9 +886,11 @@ fun MinimalLauncherScreen(
                 }
             },
             onNewContact = {
-                runShortcutLaunch(LauncherApp.CONTACTS) {
-                    AppLauncher.launchNewContact(context)
-                }
+                triggerHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                shortcutSheetAppName = null
+                showCalculator = false
+                contactsStartInNew = true
+                showContacts = true
             },
             onMapsSearch = { query ->
                 runShortcutLaunch(LauncherApp.MAPS) {

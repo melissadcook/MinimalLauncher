@@ -14,6 +14,8 @@ HSPLcom/example/minimallauncher/WeatherRepository;->**(**)**
 HSPLcom/example/minimallauncher/DefaultHomeManager;->**(**)**
 HSPLcom/example/minimallauncher/CalculatorEngine;->**(**)**
 HSPLcom/example/minimallauncher/MinimalCalculatorScreenKt;->**(**)**
+HSPLcom/example/minimallauncher/ContactsRepository;->**(**)**
+HSPLcom/example/minimallauncher/MinimalContactsScreenKt;->**(**)**
 Lcom/example/minimallauncher/MainActivity;
 Lcom/example/minimallauncher/LauncherSettings;
 Lcom/example/minimallauncher/LauncherApp;
@@ -21,3 +23,7 @@ Lcom/example/minimallauncher/SpeedDialContact;
 Lcom/example/minimallauncher/WeatherSnapshot;
 Lcom/example/minimallauncher/BoundsRef;
 Lcom/example/minimallauncher/CalculatorState;
+Lcom/example/minimallauncher/DeviceContact;
+Lcom/example/minimallauncher/ContactPhone;
+Lcom/example/minimallauncher/ContactEmail;
+Lcom/example/minimallauncher/ContactSection;

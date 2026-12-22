@@ -60,6 +60,7 @@ fun AppShortcutsSheet(
     onDismiss: () -> Unit,
     onOpenApp: () -> Unit,
     onOpenSystemCalculator: () -> Unit = {},
+    onOpenSystemContacts: () -> Unit = {},
     onNewMessage: () -> Unit,
     onOpenKeypad: () -> Unit,
     onNewContact: () -> Unit,
@@ -212,6 +213,10 @@ fun AppShortcutsSheet(
 
                 LauncherApp.CONTACTS -> {
                     ShortcutActionRow(
+                        title = stringResource(id = R.string.shortcut_open_app, defaultLabel),
+                        onClick = onOpenApp
+                    )
+                    ShortcutActionRow(
                         title = stringResource(id = R.string.shortcut_new_contact),
                         onClick = onNewContact
                     )
@@ -220,8 +225,8 @@ fun AppShortcutsSheet(
                         onClick = { onOpenSpeedDial(SpeedDialMode.PHONE) }
                     )
                     ShortcutActionRow(
-                        title = stringResource(id = R.string.shortcut_open_app, defaultLabel),
-                        onClick = onOpenApp
+                        title = stringResource(id = R.string.shortcut_open_system_contacts),
+                        onClick = onOpenSystemContacts
                     )
                 }
 
